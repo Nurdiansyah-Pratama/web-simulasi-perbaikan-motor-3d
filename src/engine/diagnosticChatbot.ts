@@ -24,19 +24,29 @@ interface DiagnosticContext {
 
 function detectMotorcycleInText(text: string): MotorcycleId | null {
   const lower = text.toLowerCase();
-  if (lower.includes('nmax') || lower.includes('n-max') || lower.includes('yamaha')) {
-    return 'nmax-155';
+  if (lower.includes('pcx')) return 'pcx-160';
+  if (lower.includes('aerox')) return 'aerox-155';
+  if (
+    lower.includes('cb150') ||
+    lower.includes('cb 150') ||
+    lower.includes('streetfire') ||
+    lower.includes('motor sport') ||
+    lower.includes('kopling manual')
+  ) {
+    return 'cb150r';
   }
+  if (lower.includes('nmax') || lower.includes('n-max')) return 'nmax-155';
   if (lower.includes('beat') || lower.includes('be@t') || lower.includes('110')) {
     return 'beat-110';
   }
-  if (lower.includes('vario') || lower.includes('160')) {
-    return 'vario-160';
-  }
+  if (lower.includes('vario') || lower.includes('160')) return 'vario-160';
   return null;
 }
 
-function scoreScenario(text: string): { scenarioId: ScenarioId | null; score: number } {
+function scoreScenario(text: string): {
+  scenarioId: ScenarioId | null;
+  score: number;
+} {
   const lower = text.toLowerCase();
   let bestId: ScenarioId | null = null;
   let bestScore = 0;
@@ -45,7 +55,6 @@ function scoreScenario(text: string): { scenarioId: ScenarioId | null; score: nu
     let score = 0;
     for (const kw of scenario.keywords) {
       if (lower.includes(kw)) {
-        // Longer multi-word phrases carry higher specificity weight
         score += kw.includes(' ') ? 3 : 2;
       }
     }
@@ -66,8 +75,8 @@ export function diagnoseUserMessage(
   const lower = text.toLowerCase();
 
   const mentionedMoto = detectMotorcycleInText(lower);
-  const targetMotoId = mentionedMoto ?? ctx.currentMotorcycleId;
-  const moto = MOTORCYCLE_MAP[targetMotoId];
+  let targetMotoId = mentionedMoto ?? ctx.currentMotorcycleId;
+  let moto = MOTORCYCLE_MAP[targetMotoId];
 
   // 1. Direct playback / viewer control intents from chat
   if (
@@ -78,7 +87,10 @@ export function diagnoseUserMessage(
     ctx.currentScenarioId
   ) {
     const scenario = SCENARIO_MAP[ctx.currentScenarioId];
-    const startStep = ctx.currentStepIndex >= scenario.steps.length - 1 ? 0 : ctx.currentStepIndex;
+    const startStep =
+      ctx.currentStepIndex >= scenario.steps.length - 1
+        ? 0
+        : ctx.currentStepIndex;
     const step = scenario.steps[startStep];
     return {
       replyText: `Siap! Memutar animasi otomatis **${scenario.title}** untuk **${moto.name}** dari langkah bongkar → ganti part baru → pasang kembali hingga motor utuh.`,
@@ -123,15 +135,19 @@ export function diagnoseUserMessage(
       quickReplies:
         nextIdx < scenario.steps.length - 1
           ? ['Langkah berikutnya', 'Putar otomatis sampai utuh']
-          : ['Reset ke motor utuh', 'Cek keluhan lain'],
+          : ['Reset ke motor utuh', 'Ganti oli mesin'],
     };
   }
 
-  if (lower.includes('x-ray') || lower.includes('xray') || lower.includes('transparan')) {
+  if (
+    lower.includes('x-ray') ||
+    lower.includes('xray') ||
+    lower.includes('transparan')
+  ) {
     const nextXray = !ctx.xrayEnabled;
     return {
       replyText: nextXray
-        ? `Mode **X-Ray Transparan** diaktifkan pada **${moto.name}**. Bodi luar kini tembus pandang agar rangka, blok mesin, dan kompartemen aki terlihat jelas.`
+        ? `Mode **X-Ray Transparan** diaktifkan pada **${moto.name}**. Bodi luar kini tembus pandang agar rangka, blok mesin, dan kompartemen dalam terlihat jelas.`
         : `Mode **X-Ray** dimatikan. Bodi luar **${moto.name}** kembali solid.`,
       actionCommand: {
         action: 'TOGGLE_XRAY',
@@ -144,8 +160,8 @@ export function diagnoseUserMessage(
         confidence: 0.99,
       },
       quickReplies: nextXray
-        ? ['Matikan X-Ray', 'CVT gredek saat tarikan awal']
-        : ['Aktifkan X-Ray', 'Rem depan berdecit'],
+        ? ['Matikan X-Ray', 'Ganti oli mesin']
+        : ['Aktifkan X-Ray', 'CB150R rantai berisik kendor'],
     };
   }
 
@@ -169,10 +185,10 @@ export function diagnoseUserMessage(
         confidence: 0.99,
       },
       quickReplies: [
-        'CVT gredek saat tarikan awal',
-        'Rem depan berdecit',
-        'Mesin brebet susah hidup',
-        'Aki tekor starter mati',
+        'PCX 160 tarikan berat & boros bensin',
+        'CB150R rantai berisik dan kendor',
+        'Aerox 155 mesin kasar mau ganti oli',
+        'Vario 160 CVT gredek tarikan awal',
       ],
     };
   }
@@ -181,16 +197,28 @@ export function diagnoseUserMessage(
   const { scenarioId, score } = scoreScenario(lower);
   if (scenarioId && score >= 2) {
     const scenario = SCENARIO_MAP[scenarioId];
-    const startStep = scenario.steps[1]; // Immediately focus on the faulty zone!
-    const switchNote =
-      mentionedMoto && mentionedMoto !== ctx.currentMotorcycleId
-        ? `Model 3D otomatis diganti ke **${moto.name}** (${moto.engineSpec}).\n\n`
-        : '';
+    let chassisNote = '';
 
+    // Ensure compatible chassis (e.g. Rantai -> CB150R sport, CVT/Airbox -> scooter)
+    if (!scenario.compatibleChassis.includes(moto.chassis)) {
+      const fallbackId =
+        scenario.defaultMotorcycleId ??
+        (scenario.compatibleChassis.includes('sport') ? 'cb150r' : 'vario-160');
+      const fallbackMoto = MOTORCYCLE_MAP[fallbackId];
+      chassisNote =
+        `Karena **${moto.name}** menggunakan sistem ${moto.chassis === 'sport' ? 'rantai & gir' : 'CVT matic'}, ` +
+        `model 3D dialihkan ke **${fallbackMoto.name}** agar mekanisme **${scenario.shortTitle}** sesuai.\n\n`;
+      targetMotoId = fallbackId;
+      moto = fallbackMoto;
+    } else if (mentionedMoto && mentionedMoto !== ctx.currentMotorcycleId) {
+      chassisNote = `Model 3D otomatis diganti ke **${moto.name}** (${moto.engineSpec}).\n\n`;
+    }
+
+    const startStep = scenario.steps[1];
     return {
       replyText:
-        `${switchNote}Berdasarkan keluhan pada **${moto.name}**, diagnosa paling mungkin mengarah pada **${scenario.faultyComponent}**.\n\n` +
-        `Saya sudah mengarahkan kamera 3D ke area terkait. Anda bisa klik **Putar Animasi Otomatis** untuk melihat proses lengkap **bongkar → ganti ${scenario.replacementPart} → pasang kembali hingga motor utuh**, atau jalankan bertahap langkah demi langkah.`,
+        `${chassisNote}Berdasarkan keluhan pada **${moto.name}**, diagnosa paling mungkin mengarah pada **${scenario.faultyComponent}**.\n\n` +
+        `Saya sudah mengarahkan kamera 3D ke area terkait dan menjalankan animasi lengkap **bongkar → ganti ${scenario.replacementPart} → pasang kembali hingga motor utuh**.`,
       scenarioId: scenario.id,
       tools: scenario.toolsRequired,
       estimatedCost: `${scenario.estimatedCostIdr} · Estimasi ${scenario.estimatedTime}`,
@@ -210,8 +238,23 @@ export function diagnoseUserMessage(
 
   // 3. Only motorcycle model mentioned without symptom
   if (mentionedMoto) {
+    const quickByChassis =
+      moto.chassis === 'sport'
+        ? [
+            'Rantai berisik dan kendor',
+            'Mesin panas mau ganti oli',
+            'Rem depan berdecit',
+            'Mesin brebet susah hidup',
+          ]
+        : [
+            'Tarikan awal gredek (CVT)',
+            'Tarikan berat & boros (filter udara)',
+            'Mesin kasar mau ganti oli',
+            'Rem depan berdecit',
+          ];
+
     return {
-      replyText: `Model 3D sudah disetel ke **${moto.name}** (${moto.engineSpec}).\n\nApa keluhan yang sedang Anda alami pada motor ini? Ketik keluhannya atau pilih gejala cepat di bawah agar saya langsung tampilkan simulasi bongkar-pasangnya.`,
+      replyText: `Model 3D sudah disetel ke **${moto.name}** (${moto.engineSpec}).\n\nApa keluhan yang sedang Anda alami pada motor ini? Ketik keluhannya atau pilih gejala cepat di bawah.`,
       actionCommand: {
         action: 'SWITCH_MOTORCYCLE',
         motorcycleId: targetMotoId,
@@ -221,24 +264,26 @@ export function diagnoseUserMessage(
         highlightPartIds: [],
         confidence: 0.95,
       },
-      quickReplies: [
-        'Tarikan awal gredek dan getar',
-        'Rem depan berdecit kurang pakem',
-        'Mesin brebet susah hidup',
-        'Starter mati klakson lemah',
-      ],
+      quickReplies: quickByChassis,
     };
   }
 
   // 4. Ambiguous / General complaint -> Ask clarifying diagnostic question
-  if (lower.includes('mati') || lower.includes('rusak') || lower.includes('bunyi') || lower.includes('masalah')) {
+  if (
+    lower.includes('mati') ||
+    lower.includes('rusak') ||
+    lower.includes('bunyi') ||
+    lower.includes('masalah')
+  ) {
     return {
       replyText:
         `Untuk mempersempit diagnosa pada **${moto.name}**, bisa jelaskan gejala tambahannya?\n\n` +
-        `- Jika **speedometer ikut redup & tombol starter tidak merespons** → kemungkinan **Aki 12V tekor**.\n` +
-        `- Jika **dinamo starter berputar tapi mesin susah nyala / brebet** → kemungkinan **Busi / pengapian**.\n` +
-        `- Jika **getar hebat (gredek) di tarikan awal** → kemungkinan **Kampas ganda CVT**.\n` +
-        `- Jika **bunyi decit tajam saat mengerem** → kemungkinan **Kampas rem depan**.`,
+        `- **Mesin kasar / cepat panas** → cek & **Ganti Oli Mesin**.\n` +
+        `- **Tarikan berat / BBM boros** → cek **Filter Udara**.\n` +
+        `- **Getar hebat di tarikan awal (matic)** → cek **Kampas Ganda CVT**.\n` +
+        `- **Bunyi kemrosak di roda belakang (sport)** → cek **Rantai & Gir**.\n` +
+        `- **Bunyi decit saat mengerem** → cek **Kampas Rem Depan**.\n` +
+        `- **Starter mati / brebet** → cek **Aki 12V** atau **Busi**.`,
       actionCommand: {
         action: 'CLARIFY_SYMPTOM',
         motorcycleId: targetMotoId,
@@ -249,10 +294,10 @@ export function diagnoseUserMessage(
         confidence: 0.62,
       },
       quickReplies: [
-        'Starter mati & klakson lemah',
-        'Mesin brebet susah hidup',
-        'Tarikan awal gredek (CVT)',
-        'Rem depan bunyi decit',
+        'Mesin kasar & panas (ganti oli)',
+        'Tarikan berat (filter udara)',
+        'CB150R rantai berisik',
+        'CVT gredek tarikan awal',
       ],
     };
   }
@@ -260,7 +305,7 @@ export function diagnoseUserMessage(
   // 5. Fallback help message
   return {
     replyText:
-      `Saya siap membantu simulasi perbaikan 3D untuk **${moto.name}**. Coba sebutkan tipe motor (Vario 160 / NMAX 155 / BeAT 110) dan keluhannya—misalnya *"Vario 160 tarikan awal gredek"* atau *"rem depan berdecit"*.`,
+      `Saya mendukung **6 motor Indonesia** (*Vario 160, NMAX 155, BeAT 110, PCX 160, Aerox 155, CB150R*) dan **7 mekanisme perbaikan 3D** (*CVT, Rem Depan, Oli Mesin, Filter Udara, Rantai & Gir, Busi, Aki*).\n\nCoba ketik contoh keluhan atau pilih tombol cepat di bawah:`,
     actionCommand: {
       action: 'CLARIFY_SYMPTOM',
       motorcycleId: targetMotoId,
@@ -271,10 +316,10 @@ export function diagnoseUserMessage(
       confidence: 0.5,
     },
     quickReplies: [
+      'CB150R rantai berisik dan kendor',
+      'PCX 160 ganti oli mesin',
+      'Aerox 155 tarikan berat filter udara',
       'Vario 160 CVT gredek tarikan awal',
-      'NMAX 155 rem depan berdecit',
-      'BeAT 110 brebet susah hidup',
-      'Aki tekor tidak bisa distarter',
     ],
   };
 }

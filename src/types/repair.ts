@@ -1,6 +1,21 @@
-export type MotorcycleId = 'vario-160' | 'nmax-155' | 'beat-110';
+export type MotorcycleId =
+  | 'vario-160'
+  | 'nmax-155'
+  | 'beat-110'
+  | 'pcx-160'
+  | 'aerox-155'
+  | 'cb150r';
 
-export type ScenarioId = 'cvt-gredek' | 'rem-depan' | 'busi-pengapian' | 'aki-tekor';
+export type ChassisType = 'scooter' | 'sport';
+
+export type ScenarioId =
+  | 'cvt-gredek'
+  | 'rem-depan'
+  | 'busi-pengapian'
+  | 'aki-tekor'
+  | 'oli-mesin'
+  | 'filter-udara'
+  | 'rantai-gir';
 
 export type CameraFocusId =
   | 'overview'
@@ -8,7 +23,10 @@ export type CameraFocusId =
   | 'cvt-closeup'
   | 'brake-front'
   | 'engine-seat'
-  | 'battery-bay';
+  | 'battery-bay'
+  | 'oil-drain'
+  | 'air-filter'
+  | 'chain-sprocket';
 
 export type StepPhase =
   | 'idle'
@@ -22,6 +40,7 @@ export interface MotorcycleModel {
   id: MotorcycleId;
   name: string;
   brand: string;
+  chassis: ChassisType;
   engineSpec: string;
   category: string;
   year: string;
@@ -29,6 +48,7 @@ export interface MotorcycleModel {
   accentColor: number;
   wheelColor: number;
   caliperColor: number;
+  shockColor: number;
   visorHeight: number;
   bodyScale: [number, number, number];
   badgeColor: string;
@@ -52,6 +72,8 @@ export interface RepairScenario {
   id: ScenarioId;
   title: string;
   shortTitle: string;
+  compatibleChassis: ChassisType[];
+  defaultMotorcycleId?: MotorcycleId;
   symptomSummary: string;
   faultyComponent: string;
   replacementPart: string;
@@ -99,4 +121,15 @@ export interface PartInspectInfo {
   category: string;
   description: string;
   relatedScenarioId?: ScenarioId;
+}
+
+export interface OnlineCadPreset {
+  id: string;
+  name: string;
+  source: string;
+  licenseNote: string;
+  description: string;
+  sizeLabel: string;
+  glbUrl: string;
+  tag: string;
 }

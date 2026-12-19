@@ -211,25 +211,33 @@ export function Viewport3D({
       {/* Three.js WebGL Mount */}
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* Top-Left HUD: Active Bike & Phase Status */}
+      {/* Top-Left HUD: Active Bike or Custom CAD Model & Phase Status */}
       <div className="pointer-events-none absolute top-4 left-4 flex flex-col gap-2 max-w-md">
         <div className="pointer-events-auto inline-flex items-center gap-2.5 rounded-xl border border-slate-700/70 bg-slate-900/80 px-3.5 py-2 backdrop-blur-md shadow-lg">
           <span
             className="h-2.5 w-2.5 rounded-full shrink-0"
-            style={{ backgroundColor: motorcycle.badgeColor }}
+            style={{
+              backgroundColor: customGlbFile ? '#38bdf8' : motorcycle.badgeColor,
+            }}
           />
-          <div className="leading-tight">
-            <div className="text-xs font-semibold text-white">
-              {motorcycle.name}
+          <div className="leading-tight min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              {customGlbFile ? customGlbFile.name : motorcycle.name}
             </div>
-            <div className="text-[11px] text-slate-400">
-              {motorcycle.engineSpec}
+            <div className="text-[11px] text-slate-400 truncate">
+              {customGlbFile
+                ? `${customMeshNames.length} sub-mesh terdeteksi · Explode & Inspeksi 3D`
+                : motorcycle.engineSpec}
             </div>
           </div>
           <span
-            className={`ml-2 rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-wider ${phaseStyle.className}`}
+            className={`ml-2 shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-wider ${
+              customGlbFile
+                ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                : phaseStyle.className
+            }`}
           >
-            {phaseStyle.label}
+            {customGlbFile ? 'MODEL CAD .GLB' : phaseStyle.label}
           </span>
         </div>
 

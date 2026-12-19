@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import type {
   CameraFocusId,
+  ChassisType,
   MotorcycleModel,
   ScenarioId,
 } from '../types/repair';
@@ -37,7 +38,7 @@ interface CameraPreset {
 
 const CAMERA_PRESETS: Record<CameraFocusId, CameraPreset> = {
   overview: {
-    position: new THREE.Vector3(2.45, 1.65, -2.55),
+    position: new THREE.Vector3(2.48, 1.65, -2.55),
     target: new THREE.Vector3(0.0, 0.72, 0.0),
   },
   'cvt-left': {
@@ -60,6 +61,18 @@ const CAMERA_PRESETS: Record<CameraFocusId, CameraPreset> = {
     position: new THREE.Vector3(0.62, 1.48, -1.28),
     target: new THREE.Vector3(0.12, 0.48, 0.0),
   },
+  'oil-drain': {
+    position: new THREE.Vector3(0.28, 0.68, 1.62),
+    target: new THREE.Vector3(-0.26, 0.34, 0.12),
+  },
+  'air-filter': {
+    position: new THREE.Vector3(-0.78, 1.15, -1.78),
+    target: new THREE.Vector3(-0.78, 0.74, -0.26),
+  },
+  'chain-sprocket': {
+    position: new THREE.Vector3(-0.88, 0.78, -1.86),
+    target: new THREE.Vector3(-0.72, 0.44, -0.22),
+  },
 };
 
 export interface SceneCallbacks {
@@ -80,22 +93,32 @@ export class MotorcycleScene {
   private clock = new THREE.Clock();
   private elapsed = 0;
 
-  // Root & dynamic refs
+  // Root & chassis groups
   private bikeRoot = new THREE.Group();
+  private scooterOnlyGroup = new THREE.Group();
+  private sportOnlyGroup = new THREE.Group();
+  private currentChassis: ChassisType = 'scooter';
+
+  // External GLB state
   private customModelRoot: THREE.Group | null = null;
   private customMeshes: CustomMeshEntry[] = [];
   private customExplodeAmount = 0;
   private gltfLoader: GLTFLoader;
   private dracoLoader: DRACOLoader;
+
+  // Registered animatable parts & dynamic material refs
   private parts = new Map<string, AnimatedPartState>();
   private bodyPaintMaterials: THREE.MeshStandardMaterial[] = [];
   private accentPaintMaterials: THREE.MeshStandardMaterial[] = [];
   private wheelPaintMaterials: THREE.MeshStandardMaterial[] = [];
   private caliperPaintMaterials: THREE.MeshStandardMaterial[] = [];
+  private shockPaintMaterials: THREE.MeshStandardMaterial[] = [];
   private xrayMaterials: THREE.MeshStandardMaterial[] = [];
   private visorMesh: THREE.Mesh | null = null;
   private frontPulleyGroup: THREE.Group | null = null;
   private floorRingMesh: THREE.Mesh | null = null;
+  private oilStreamOldMesh: THREE.Mesh | null = null;
+  private oilStreamNewMesh: THREE.Mesh | null = null;
 
   // Interactive highlight & camera lerp state
   private highlightedIds = new Set<string>();
@@ -113,7 +136,7 @@ export class MotorcycleScene {
   private pointerDownPos = new THREE.Vector2();
   private hoveredPartId: string | null = null;
 
-  // Bound event listeners for cleanup
+  // Bound event listeners
   private handleResizeBound: () => void;
   private handlePointerMoveBound: (e: PointerEvent) => void;
   private handlePointerDownBound: (e: PointerEvent) => void;
@@ -127,7 +150,6 @@ export class MotorcycleScene {
     this.container = container;
     this.callbacks = callbacks;
 
-    // Scene setup
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x070b14);
     this.scene.fog = new THREE.FogExp2(0x070b14, 0.068);
@@ -150,7 +172,6 @@ export class MotorcycleScene {
     this.renderer.toneMappingExposure = 1.18;
     container.appendChild(this.renderer.domElement);
 
-    // OrbitControls
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
@@ -159,17 +180,18 @@ export class MotorcycleScene {
     this.controls.maxDistance = 7.5;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
 
-    // Cancel camera auto-transition when user drags manually
     this.controls.addEventListener('start', () => {
       this.isCameraTransitioning = false;
     });
 
     this.setupLightingAndStudio();
+    this.bikeRoot.add(this.scooterOnlyGroup);
+    this.bikeRoot.add(this.sportOnlyGroup);
     this.buildMotorcycle(initialModel);
     this.scene.add(this.bikeRoot);
     this.applyMotorcycleStyle(initialModel);
 
-    // Initialize GLTF + Draco loader for external Blender/Sketchfab .glb files
+    // Initialize GLTF + Draco loader for external Blender/Sketchfab/Khronos .glb files
     this.dracoLoader = new DRACOLoader();
     this.dracoLoader.setDecoderPath(
       'https://www.gstatic.com/draco/versioned/decoders/1.5.7/'
@@ -177,26 +199,32 @@ export class MotorcycleScene {
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
 
-    // Bind events
     this.handleResizeBound = this.handleResize.bind(this);
     this.handlePointerMoveBound = this.handlePointerMove.bind(this);
     this.handlePointerDownBound = this.handlePointerDown.bind(this);
     this.handlePointerUpBound = this.handlePointerUp.bind(this);
 
     window.addEventListener('resize', this.handleResizeBound);
-    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMoveBound);
-    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDownBound);
-    this.renderer.domElement.addEventListener('pointerup', this.handlePointerUpBound);
+    this.renderer.domElement.addEventListener(
+      'pointermove',
+      this.handlePointerMoveBound
+    );
+    this.renderer.domElement.addEventListener(
+      'pointerdown',
+      this.handlePointerDownBound
+    );
+    this.renderer.domElement.addEventListener(
+      'pointerup',
+      this.handlePointerUpBound
+    );
 
     this.animate();
   }
 
   private setupLightingAndStudio() {
-    // Soft ambient + hemisphere fill
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.25);
     this.scene.add(hemi);
 
-    // Key studio directional light
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(4.0, 6.2, -4.5);
     keyLight.castShadow = true;
@@ -210,22 +238,18 @@ export class MotorcycleScene {
     keyLight.shadow.bias = -0.0005;
     this.scene.add(keyLight);
 
-    // Left workshop fill light (illuminates CVT & front brake caliper clearly)
     const leftFill = new THREE.DirectionalLight(0xe0f2fe, 1.15);
     leftFill.position.set(-3.0, 2.2, -4.2);
     this.scene.add(leftFill);
 
-    // Right fill light (for spark plug / right side visibility)
     const rightFill = new THREE.DirectionalLight(0x93c5fd, 1.55);
     rightFill.position.set(-2.5, 3.8, 4.8);
     this.scene.add(rightFill);
 
-    // Subtle warm rim light from rear
     const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
     rimLight.position.set(-4.5, 2.5, -2.5);
     this.scene.add(rimLight);
 
-    // Workshop studio floor
     const floorGeo = new THREE.CircleGeometry(14, 64);
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0x0b1220,
@@ -237,12 +261,10 @@ export class MotorcycleScene {
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // Technical garage grid
     const grid = new THREE.GridHelper(16, 32, 0x1e3a5f, 0x111c30);
     grid.position.y = 0.002;
     this.scene.add(grid);
 
-    // Glowing platform ring underneath motorcycle
     const ringGeo = new THREE.RingGeometry(1.68, 1.75, 72);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x0ea5e9,
@@ -336,6 +358,16 @@ export class MotorcycleScene {
     return mat;
   }
 
+  private makeShockMat(color: number) {
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.3,
+      metalness: 0.72,
+    });
+    this.shockPaintMaterials.push(mat);
+    return mat;
+  }
+
   private createWheel(
     radius: number,
     tireTube: number,
@@ -356,14 +388,12 @@ export class MotorcycleScene {
     tire.receiveShadow = true;
     group.add(tire);
 
-    // Outer rim ring
     const rimRing = new THREE.Mesh(
       new THREE.TorusGeometry(radius - tireTube * 1.75, 0.028, 12, 36),
       wheelMat
     );
     group.add(rimRing);
 
-    // Hub
     const hub = new THREE.Mesh(
       new THREE.CylinderGeometry(0.085, 0.085, 0.14, 20),
       wheelMat
@@ -371,7 +401,6 @@ export class MotorcycleScene {
     hub.rotation.x = Math.PI / 2;
     group.add(hub);
 
-    // 6 Y-style spokes
     for (let i = 0; i < 6; i++) {
       const angle = (i / 6) * Math.PI * 2;
       const spoke = new THREE.Mesh(
@@ -390,7 +419,7 @@ export class MotorcycleScene {
     height: number,
     radius: number,
     turns: number,
-    color: number
+    mat: THREE.MeshStandardMaterial
   ): THREE.Mesh {
     const points: THREE.Vector3[] = [];
     const totalSteps = turns * 18;
@@ -398,16 +427,15 @@ export class MotorcycleScene {
       const t = i / totalSteps;
       const angle = t * turns * Math.PI * 2;
       points.push(
-        new THREE.Vector3(Math.cos(angle) * radius, t * height, Math.sin(angle) * radius)
+        new THREE.Vector3(
+          Math.cos(angle) * radius,
+          t * height,
+          Math.sin(angle) * radius
+        )
       );
     }
     const curve = new THREE.CatmullRomCurve3(points);
     const geo = new THREE.TubeGeometry(curve, totalSteps, 0.014, 8, false);
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness: 0.3,
-      metalness: 0.7,
-    });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
     return mesh;
@@ -444,6 +472,7 @@ export class MotorcycleScene {
     const accentMat = this.makeAccentMat(model.accentColor);
     const wheelMat = this.makeWheelMat(model.wheelColor);
     const caliperMat = this.makeCaliperMat(model.caliperColor);
+    const shockMat = this.makeShockMat(model.shockColor);
 
     const darkPlasticMat = new THREE.MeshStandardMaterial({
       color: 0x161b26,
@@ -467,7 +496,7 @@ export class MotorcycleScene {
     });
 
     // =========================================================================
-    // 1. WHEELS, FRAME, FORKS, SHOCKS & EXHAUST
+    // 1. SHARED WHEELS, STAND, FRAME, FORKS, HANDLEBARS & EXHAUST
     // =========================================================================
     const rearWheel = this.createWheel(0.41, 0.12, wheelMat);
     rearWheel.position.set(-0.95, 0.41, 0);
@@ -477,7 +506,7 @@ export class MotorcycleScene {
     frontWheel.position.set(1.06, 0.42, 0);
     this.bikeRoot.add(frontWheel);
 
-    // Center stand (resting neatly on studio floor)
+    // Center stand
     const standGroup = new THREE.Group();
     const standMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
@@ -489,8 +518,8 @@ export class MotorcycleScene {
         new THREE.CylinderGeometry(0.015, 0.015, 0.4, 10),
         standMat
       );
-      leg.position.set(-0.42, 0.19, side);
-      leg.rotation.z = 0.25;
+      leg.position.set(-0.55, 0.19, side);
+      leg.rotation.z = 0.22;
       standGroup.add(leg);
     }
     const standBar = new THREE.Mesh(
@@ -498,11 +527,11 @@ export class MotorcycleScene {
       standMat
     );
     standBar.rotation.x = Math.PI / 2;
-    standBar.position.set(-0.47, 0.02, 0);
+    standBar.position.set(-0.6, 0.02, 0);
     standGroup.add(standBar);
     this.bikeRoot.add(standGroup);
 
-    // Tubular Chassis Frame (stays visible during X-Ray!)
+    // Shared Tubular Chassis Frame
     const chassisGroup = new THREE.Group();
     const lowerRailL = new THREE.Mesh(
       new THREE.CylinderGeometry(0.024, 0.024, 1.38, 12),
@@ -537,7 +566,7 @@ export class MotorcycleScene {
     chassisGroup.add(rearSubframeR);
     this.bikeRoot.add(chassisGroup);
 
-    // Front Telescopic Forks
+    // Front Telescopic Forks & Fender
     const forkGroup = new THREE.Group();
     for (const side of [-0.11, 0.11]) {
       const lowerLeg = new THREE.Mesh(
@@ -558,7 +587,6 @@ export class MotorcycleScene {
       forkGroup.add(stanchion);
     }
 
-    // Front Fender
     const frontFender = new THREE.Mesh(
       new THREE.CylinderGeometry(0.45, 0.45, 0.18, 24, 1, true, -0.75, 1.45),
       bodyMat
@@ -570,27 +598,64 @@ export class MotorcycleScene {
     forkGroup.add(frontFender);
     this.bikeRoot.add(forkGroup);
 
-    // Rear Shock Absorbers (coil springs!)
-    for (const side of [-0.18, 0.18]) {
-      const shockGroup = new THREE.Group();
-      shockGroup.position.set(-0.98, 0.48, side);
-      shockGroup.rotation.z = -0.22;
+    // Shared Handlebar tube, grips, levers, dashboard & mirrors
+    const handleGroup = new THREE.Group();
+    const dashScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.16, 0.08),
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9 })
+    );
+    dashScreen.position.set(0.54, 1.39, 0);
+    dashScreen.rotation.y = -Math.PI / 2;
+    dashScreen.rotation.order = 'YXZ';
+    dashScreen.rotation.x = -0.85;
+    handleGroup.add(dashScreen);
 
-      const damperRod = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.015, 0.015, 0.44, 10),
+    const handleBar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.016, 0.78, 12),
+      chromeMat
+    );
+    handleBar.rotation.x = Math.PI / 2;
+    handleBar.position.set(0.56, 1.33, 0);
+    handleGroup.add(handleBar);
+
+    const gripMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.9,
+    });
+    for (const side of [-0.35, 0.35]) {
+      const grip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.023, 0.023, 0.16, 14),
+        gripMat
+      );
+      grip.rotation.x = Math.PI / 2;
+      grip.position.set(0.56, 1.33, side);
+      handleGroup.add(grip);
+
+      const lever = new THREE.Mesh(
+        new THREE.BoxGeometry(0.02, 0.014, 0.14),
         chromeMat
       );
-      damperRod.position.y = 0.22;
-      shockGroup.add(damperRod);
+      lever.position.set(0.62, 1.32, side * 0.85);
+      handleGroup.add(lever);
 
-      const spring = this.createCoilSpring(0.36, 0.038, 7, 0xef4444);
-      spring.position.y = 0.04;
-      shockGroup.add(spring);
+      const stalk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.008, 0.008, 0.22, 8),
+        frameMat
+      );
+      stalk.position.set(0.58, 1.46, side * 0.75);
+      stalk.rotation.x = side > 0 ? 0.35 : -0.35;
+      handleGroup.add(stalk);
 
-      this.bikeRoot.add(shockGroup);
+      const mirrorHead = new THREE.Mesh(
+        new THREE.BoxGeometry(0.03, 0.08, 0.13),
+        darkPlasticMat
+      );
+      mirrorHead.position.set(0.57, 1.56, side * 0.92);
+      handleGroup.add(mirrorHead);
     }
+    this.bikeRoot.add(handleGroup);
 
-    // Right-Side Sport Exhaust Muffler (+Z)
+    // Shared Right-Side Sport Exhaust Muffler (+Z)
     const exhaustGroup = new THREE.Group();
     const mufflerBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.072, 0.062, 0.66, 18),
@@ -601,7 +666,7 @@ export class MotorcycleScene {
       })
     );
     mufflerBody.rotation.z = Math.PI / 2 - 0.22;
-    mufflerBody.position.set(-0.88, 0.47, 0.26);
+    mufflerBody.position.set(-0.92, 0.47, 0.27);
     mufflerBody.castShadow = true;
     exhaustGroup.add(mufflerBody);
 
@@ -614,7 +679,7 @@ export class MotorcycleScene {
       })
     );
     heatShield.rotation.z = -0.22;
-    heatShield.position.set(-0.88, 0.48, 0.335);
+    heatShield.position.set(-0.92, 0.48, 0.345);
     exhaustGroup.add(heatShield);
 
     const endCap = new THREE.Mesh(
@@ -622,33 +687,94 @@ export class MotorcycleScene {
       chromeMat
     );
     endCap.rotation.z = Math.PI / 2 - 0.22;
-    endCap.position.set(-1.22, 0.55, 0.26);
+    endCap.position.set(-1.26, 0.55, 0.27);
     exhaustGroup.add(endCap);
 
     const headerPipe = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.022, 0.022, 0.48, 12),
-      new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.5, metalness: 0.7 })
+      new THREE.CylinderGeometry(0.022, 0.022, 0.46, 12),
+      new THREE.MeshStandardMaterial({
+        color: 0x78716c,
+        roughness: 0.5,
+        metalness: 0.7,
+      })
     );
     headerPipe.rotation.z = Math.PI / 2 + 0.18;
-    headerPipe.position.set(-0.4, 0.38, 0.22);
+    headerPipe.position.set(-0.44, 0.38, 0.24);
     exhaustGroup.add(headerPipe);
 
     this.bikeRoot.add(exhaustGroup);
     this.registerPart('exhaust_muffler', exhaustGroup);
 
     // =========================================================================
-    // 2. EXTERIOR BODY FAIRINGS, HEADLIGHT, HANDLEBARS & TAILLIGHT
+    // 2A. SCOOTER-ONLY BODY, SHOCKS, CVT & AIR FILTER BOX
     // =========================================================================
-    const frontBodyGroup = new THREE.Group();
+    this.buildScooterBodyAndShocks(
+      bodyMat,
+      accentMat,
+      darkPlasticMat,
+      frameMat,
+      chromeMat,
+      shockMat
+    );
+    this.buildCVTAssembly();
+    this.buildAirFilterAssembly();
 
-    // Front aerodynamic nose fairing
+    // =========================================================================
+    // 2B. SPORT-ONLY BODY (CB150R TANK, TRELLIS FRAME, MONOSHOCK & CHAIN/SPROCKET)
+    // =========================================================================
+    this.buildSportBodyAndDrivetrain(
+      bodyMat,
+      accentMat,
+      darkPlasticMat,
+      frameMat,
+      chromeMat,
+      shockMat
+    );
+
+    // =========================================================================
+    // 3. SHARED SUB-ASSEMBLIES: FRONT BRAKE, ENGINE/SPARK PLUG, BATTERY, OIL DRAIN
+    // =========================================================================
+    this.buildFrontBrakeAssembly(caliperMat);
+    this.buildEngineSparkPlugAssembly(bodyMat, accentMat);
+    this.buildBatteryAssembly();
+    this.buildOilSystemAssembly();
+  }
+
+  private buildScooterBodyAndShocks(
+    bodyMat: THREE.MeshStandardMaterial,
+    accentMat: THREE.MeshStandardMaterial,
+    darkPlasticMat: THREE.MeshStandardMaterial,
+    frameMat: THREE.MeshStandardMaterial,
+    chromeMat: THREE.MeshStandardMaterial,
+    shockMat: THREE.MeshStandardMaterial
+  ) {
+    // Twin Rear Shock Absorbers
+    for (const side of [-0.18, 0.18]) {
+      const shockGroup = new THREE.Group();
+      shockGroup.position.set(-0.98, 0.48, side);
+      shockGroup.rotation.z = -0.22;
+
+      const damperRod = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.015, 0.44, 10),
+        chromeMat
+      );
+      damperRod.position.y = 0.22;
+      shockGroup.add(damperRod);
+
+      const spring = this.createCoilSpring(0.36, 0.038, 7, shockMat);
+      spring.position.y = 0.04;
+      shockGroup.add(spring);
+      this.scooterOnlyGroup.add(shockGroup);
+    }
+
+    // Scooter Front Fairing, LED Headlights & Visor
+    const frontBodyGroup = new THREE.Group();
     const nose = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.66, 0.44), bodyMat);
     nose.position.set(0.75, 0.94, 0);
     nose.rotation.z = 0.28;
     nose.castShadow = true;
     frontBodyGroup.add(nose);
 
-    // Inner leg shield
     const legShield = new THREE.Mesh(
       new THREE.BoxGeometry(0.18, 0.66, 0.42),
       darkPlasticMat
@@ -657,7 +783,6 @@ export class MotorcycleScene {
     legShield.rotation.z = 0.26;
     frontBodyGroup.add(legShield);
 
-    // Racing accent stripes on front fairing
     for (const side of [-0.225, 0.225]) {
       const stripe = new THREE.Mesh(
         new THREE.BoxGeometry(0.38, 0.065, 0.015),
@@ -668,7 +793,6 @@ export class MotorcycleScene {
       frontBodyGroup.add(stripe);
     }
 
-    // Dual sharp LED headlights
     const ledMat = new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       emissive: 0x38bdf8,
@@ -686,7 +810,6 @@ export class MotorcycleScene {
       frontBodyGroup.add(headlamp);
     }
 
-    // Smoked windshield / visor (height adapts to model)
     const visorMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       roughness: 0.1,
@@ -702,7 +825,6 @@ export class MotorcycleScene {
     this.visorMesh.rotation.z = 0.48;
     frontBodyGroup.add(this.visorMesh);
 
-    // Handlebar cowling & glowing digital instrument panel
     const barCowl = new THREE.Mesh(
       new THREE.BoxGeometry(0.22, 0.15, 0.34),
       bodyMat
@@ -711,67 +833,10 @@ export class MotorcycleScene {
     barCowl.rotation.z = 0.25;
     frontBodyGroup.add(barCowl);
 
-    const dashScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.16, 0.08),
-      new THREE.MeshBasicMaterial({ color: 0x0ea5e9 })
-    );
-    dashScreen.position.set(0.54, 1.39, 0);
-    dashScreen.rotation.y = -Math.PI / 2;
-    dashScreen.rotation.order = 'YXZ';
-    dashScreen.rotation.x = -0.85;
-    frontBodyGroup.add(dashScreen);
-
-    // Handlebar tube, rubber grips, levers & mirrors
-    const handleBar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.016, 0.016, 0.78, 12),
-      chromeMat
-    );
-    handleBar.rotation.x = Math.PI / 2;
-    handleBar.position.set(0.56, 1.33, 0);
-    frontBodyGroup.add(handleBar);
-
-    const gripMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.9,
-    });
-    for (const side of [-0.35, 0.35]) {
-      const grip = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.023, 0.023, 0.16, 14),
-        gripMat
-      );
-      grip.rotation.x = Math.PI / 2;
-      grip.position.set(0.56, 1.33, side);
-      frontBodyGroup.add(grip);
-
-      // Brake lever
-      const lever = new THREE.Mesh(
-        new THREE.BoxGeometry(0.02, 0.014, 0.14),
-        chromeMat
-      );
-      lever.position.set(0.62, 1.32, side * 0.85);
-      frontBodyGroup.add(lever);
-
-      // Mirror stalk & mirror head
-      const stalk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.008, 0.008, 0.22, 8),
-        frameMat
-      );
-      stalk.position.set(0.58, 1.46, side * 0.75);
-      stalk.rotation.x = side > 0 ? 0.35 : -0.35;
-      frontBodyGroup.add(stalk);
-
-      const mirrorHead = new THREE.Mesh(
-        new THREE.BoxGeometry(0.03, 0.08, 0.13),
-        darkPlasticMat
-      );
-      mirrorHead.position.set(0.57, 1.56, side * 0.92);
-      frontBodyGroup.add(mirrorHead);
-    }
-
-    this.bikeRoot.add(frontBodyGroup);
+    this.scooterOnlyGroup.add(frontBodyGroup);
     this.registerPart('body_front', frontBodyGroup);
 
-    // Floorboard deck framing (split left/right/front/rear around the center Battery Bay!)
+    // Floorboard deck around center Battery Bay
     const deckGroup = new THREE.Group();
     const deckLeft = new THREE.Mesh(
       new THREE.BoxGeometry(0.76, 0.08, 0.13),
@@ -799,54 +864,50 @@ export class MotorcycleScene {
     deckRear.position.set(-0.14, 0.42, 0);
     deckGroup.add(deckRear);
 
-    // Lower belly pan fairing
     const bellyPan = new THREE.Mesh(
       new THREE.BoxGeometry(0.84, 0.1, 0.36),
       bodyMat
     );
     bellyPan.position.set(0.18, 0.31, 0);
     deckGroup.add(bellyPan);
-    this.bikeRoot.add(deckGroup);
+    this.scooterOnlyGroup.add(deckGroup);
 
-    // Rear Body Fairing (Left panel, Rear Tail, Taillight, Grab Rail)
+    // Rear Scooter Fairing, Taillight & Grab Rail
     const rearBodyGroup = new THREE.Group();
-    // Left rear body panel
     const rearSideLeft = new THREE.Mesh(
-      new THREE.BoxGeometry(1.02, 0.32, 0.07),
+      new THREE.BoxGeometry(1.02, 0.26, 0.07),
       bodyMat
     );
-    rearSideLeft.position.set(-0.68, 0.82, -0.21);
+    rearSideLeft.position.set(-0.68, 0.88, -0.21);
     rearSideLeft.rotation.z = -0.14;
     rearSideLeft.castShadow = true;
     rearBodyGroup.add(rearSideLeft);
 
     const rearStripeLeft = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.055, 0.015),
+      new THREE.BoxGeometry(0.86, 0.05, 0.015),
       accentMat
     );
-    rearStripeLeft.position.set(-0.68, 0.85, -0.252);
+    rearStripeLeft.position.set(-0.68, 0.91, -0.252);
     rearStripeLeft.rotation.z = -0.14;
     rearBodyGroup.add(rearStripeLeft);
 
-    // Rear upper right panel (behind removable engine inspection panel)
     const rearSideRight = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.3, 0.07),
+      new THREE.BoxGeometry(0.68, 0.28, 0.07),
       bodyMat
     );
-    rearSideRight.position.set(-0.85, 0.84, 0.21);
+    rearSideRight.position.set(-0.85, 0.86, 0.21);
     rearSideRight.rotation.z = -0.14;
     rearSideRight.castShadow = true;
     rearBodyGroup.add(rearSideRight);
 
     const rearStripeRight = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.055, 0.015),
+      new THREE.BoxGeometry(0.56, 0.05, 0.015),
       accentMat
     );
-    rearStripeRight.position.set(-0.85, 0.87, 0.252);
+    rearStripeRight.position.set(-0.85, 0.89, 0.252);
     rearStripeRight.rotation.z = -0.14;
     rearBodyGroup.add(rearStripeRight);
 
-    // Tail cap & glowing red LED taillight
     const tailCap = new THREE.Mesh(
       new THREE.BoxGeometry(0.24, 0.22, 0.36),
       bodyMat
@@ -866,7 +927,6 @@ export class MotorcycleScene {
     tailLight.position.set(-1.34, 0.93, 0);
     rearBodyGroup.add(tailLight);
 
-    // Rear grab rail (behel)
     const grabRail = new THREE.Mesh(
       new THREE.TorusGeometry(0.18, 0.022, 10, 22, Math.PI),
       frameMat
@@ -876,7 +936,6 @@ export class MotorcycleScene {
     grabRail.position.set(-1.14, 1.07, 0);
     rearBodyGroup.add(grabRail);
 
-    // Rear mudguard & plate holder
     const rearFender = new THREE.Mesh(
       new THREE.BoxGeometry(0.04, 0.32, 0.16),
       darkPlasticMat
@@ -885,27 +944,324 @@ export class MotorcycleScene {
     rearFender.rotation.z = 0.45;
     rearBodyGroup.add(rearFender);
 
-    this.bikeRoot.add(rearBodyGroup);
+    this.scooterOnlyGroup.add(rearBodyGroup);
+  }
+
+  private buildSportBodyAndDrivetrain(
+    bodyMat: THREE.MeshStandardMaterial,
+    accentMat: THREE.MeshStandardMaterial,
+    darkPlasticMat: THREE.MeshStandardMaterial,
+    frameMat: THREE.MeshStandardMaterial,
+    chromeMat: THREE.MeshStandardMaterial,
+    shockMat: THREE.MeshStandardMaterial
+  ) {
+    // 1. Sculpted Sport Fuel Tank + Side Shrouds + Naked LED Headlamp
+    const sportBody = new THREE.Group();
+
+    const tankCore = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.32, 0.4),
+      bodyMat
+    );
+    tankCore.position.set(0.26, 1.05, 0);
+    tankCore.rotation.z = -0.14;
+    tankCore.castShadow = true;
+    sportBody.add(tankCore);
+
+    const tankTop = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.2, 0.5, 16),
+      bodyMat
+    );
+    tankTop.rotation.z = Math.PI / 2 - 0.18;
+    tankTop.position.set(0.25, 1.15, 0);
+    sportBody.add(tankTop);
+
+    // Fuel filler cap on top of tank
+    const fuelCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.02, 16),
+      chromeMat
+    );
+    fuelCap.position.set(0.28, 1.29, 0);
+    sportBody.add(fuelCap);
+
+    // Aggressive radiator shrouds (left & right)
+    for (const side of [-0.23, 0.23]) {
+      const shroud = new THREE.Mesh(
+        new THREE.BoxGeometry(0.42, 0.28, 0.055),
+        bodyMat
+      );
+      shroud.position.set(0.46, 0.92, side);
+      shroud.rotation.z = 0.35;
+      shroud.rotation.y = side > 0 ? -0.15 : 0.15;
+      shroud.castShadow = true;
+      sportBody.add(shroud);
+
+      const shroudAccent = new THREE.Mesh(
+        new THREE.BoxGeometry(0.34, 0.06, 0.02),
+        accentMat
+      );
+      shroudAccent.position.set(0.46, 0.94, side * 1.12);
+      shroudAccent.rotation.z = 0.35;
+      sportBody.add(shroudAccent);
+    }
+
+    // Naked Sport LED Headlamp Cowl
+    const lampMask = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.26, 0.28),
+      darkPlasticMat
+    );
+    lampMask.position.set(0.84, 1.12, 0);
+    lampMask.rotation.z = 0.3;
+    sportBody.add(lampMask);
+
+    const sportLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.14, 0.22),
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 1.9,
+      })
+    );
+    sportLed.position.set(0.95, 1.12, 0);
+    sportLed.rotation.z = 0.3;
+    sportBody.add(sportLed);
+
+    // Sharp Sport Tail Section & LED Taillight
+    const sportTail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.82, 0.16, 0.28),
+      bodyMat
+    );
+    sportTail.position.set(-0.92, 0.96, 0);
+    sportTail.rotation.z = -0.24;
+    sportBody.add(sportTail);
+
+    const tailLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.08, 0.2),
+      new THREE.MeshStandardMaterial({
+        color: 0xfca5a5,
+        emissive: 0xef4444,
+        emissiveIntensity: 1.9,
+      })
+    );
+    tailLed.position.set(-1.32, 1.04, 0);
+    sportBody.add(tailLed);
+
+    // Radiator + Belly Under-cowl
+    const radiator = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.28, 0.32),
+      new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        roughness: 0.5,
+        metalness: 0.75,
+      })
+    );
+    radiator.position.set(0.45, 0.66, 0);
+    radiator.rotation.z = 0.25;
+    sportBody.add(radiator);
+
+    const underCowl = new THREE.Mesh(
+      new THREE.BoxGeometry(0.58, 0.12, 0.3),
+      bodyMat
+    );
+    underCowl.position.set(0.16, 0.28, 0);
+    sportBody.add(underCowl);
+
+    // Trellis Frame Side Struts
+    const trellisMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.38,
+      metalness: 0.8,
+    });
+    for (const side of [-0.17, 0.17]) {
+      const topTube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.02, 0.75, 10),
+        trellisMat
+      );
+      topTube.rotation.z = Math.PI / 2 - 0.35;
+      topTube.position.set(0.18, 0.85, side);
+      sportBody.add(topTube);
+
+      const diagTube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.016, 0.016, 0.52, 10),
+        trellisMat
+      );
+      diagTube.rotation.z = 0.6;
+      diagTube.position.set(0.05, 0.68, side);
+      sportBody.add(diagTube);
+    }
+
+    // Center Pro-Link Monoshock
+    const monoGroup = new THREE.Group();
+    monoGroup.position.set(-0.46, 0.45, 0);
+    monoGroup.rotation.z = -0.55;
+    const monoRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.44, 12),
+      chromeMat
+    );
+    monoRod.position.y = 0.22;
+    monoGroup.add(monoRod);
+    const monoSpring = this.createCoilSpring(0.36, 0.048, 7, shockMat);
+    monoSpring.position.y = 0.04;
+    monoGroup.add(monoSpring);
+    sportBody.add(monoGroup);
+
+    // Dual-Sided Box Swingarm
+    for (const side of [-0.155, 0.155]) {
+      const arm = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.068, 0.04),
+        frameMat
+      );
+      arm.position.set(-0.62, 0.42, side);
+      arm.castShadow = true;
+      sportBody.add(arm);
+    }
+
+    // Exposed Upright DOHC Crankcase Block
+    const engineCore = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.36, 0.3),
+      new THREE.MeshStandardMaterial({
+        color: 0x3f4959,
+        roughness: 0.42,
+        metalness: 0.82,
+      })
+    );
+    engineCore.position.set(0.06, 0.56, 0);
+    sportBody.add(engineCore);
+
+    this.sportOnlyGroup.add(sportBody);
 
     // =========================================================================
-    // 3. SUB-ASSEMBLY A: CVT SYSTEM (LEFT REAR, -Z)
+    // SUB-ASSEMBLY G: SPORT CHAIN & SPROCKET SYSTEM (LEFT SIDE -Z)
     // =========================================================================
-    this.buildCVTAssembly();
+    // Front drive sprocket (fixed on gearbox output shaft)
+    const frontSprocket = this.createToothedSprocket(0.068, 12, 0x64748b);
+    frontSprocket.position.set(-0.24, 0.44, -0.195);
+    this.sportOnlyGroup.add(frontSprocket);
 
-    // =========================================================================
-    // 4. SUB-ASSEMBLY B: FRONT DISC BRAKE & CALIPER (FRONT LEFT, -Z)
-    // =========================================================================
-    this.buildFrontBrakeAssembly(caliperMat);
+    // Rear Sprocket OLD (rusty worn)
+    const rearSprocketOld = this.createToothedSprocket(0.165, 24, 0x6b3c1b);
+    rearSprocketOld.position.set(-0.95, 0.41, -0.195);
+    this.sportOnlyGroup.add(rearSprocketOld);
+    this.registerPart('sprocket_rear_old', rearSprocketOld);
 
-    // =========================================================================
-    // 5. SUB-ASSEMBLY C: HINGED SEAT, ENGINE PANEL & SPARK PLUG (+Z)
-    // =========================================================================
-    this.buildEngineSparkPlugAssembly(bodyMat, accentMat);
+    // Rear Sprocket NEW (clean brushed steel)
+    const rearSprocketNew = this.createToothedSprocket(0.165, 24, 0xdbe4f0);
+    rearSprocketNew.position.set(-0.95, 0.41, -0.195);
+    this.sportOnlyGroup.add(rearSprocketNew);
+    this.registerPart('sprocket_rear_new', rearSprocketNew, { visible: false });
 
-    // =========================================================================
-    // 6. SUB-ASSEMBLY D: 12V BATTERY COMPARTMENT (CENTER DECK)
-    // =========================================================================
-    this.buildBatteryAssembly();
+    // 4 Rear Sprocket Bolts
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const bolt = this.createHexBolt(0.055, 0.014);
+      bolt.position.set(
+        -0.95 + Math.cos(a) * 0.088,
+        0.41 + Math.sin(a) * 0.088,
+        -0.22
+      );
+      this.sportOnlyGroup.add(bolt);
+      this.registerPart(`sprocket_bolt_${i}`, bolt, {
+        spinAxis: 'z',
+        spinSpeed: 10,
+      });
+    }
+
+    // Drive Chain Loop Helper
+    const createChainLoop = (color: number, metalness: number) => {
+      const chainShape = new THREE.Shape();
+      chainShape.absarc(-0.95, 0.41, 0.175, Math.PI * 0.5, Math.PI * 1.5, false);
+      chainShape.lineTo(-0.24, 0.365);
+      chainShape.absarc(-0.24, 0.44, 0.078, -Math.PI * 0.5, Math.PI * 0.5, false);
+      chainShape.closePath();
+
+      const chainHole = new THREE.Path();
+      chainHole.absarc(-0.95, 0.41, 0.15, Math.PI * 0.5, Math.PI * 1.5, false);
+      chainHole.lineTo(-0.24, 0.39);
+      chainHole.absarc(-0.24, 0.44, 0.053, -Math.PI * 0.5, Math.PI * 0.5, false);
+      chainHole.closePath();
+      chainShape.holes.push(chainHole);
+
+      const geo = new THREE.ExtrudeGeometry(chainShape, {
+        depth: 0.022,
+        bevelEnabled: false,
+      });
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.38,
+          metalness,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      mesh.position.set(0, 0, -0.208);
+      return mesh;
+    };
+
+    const chainOld = createChainLoop(0x5c3317, 0.45);
+    this.sportOnlyGroup.add(chainOld);
+    this.registerPart('chain_old', chainOld);
+
+    const chainNew = createChainLoop(0xeab308, 0.88); // Gold O-Ring Chain!
+    this.sportOnlyGroup.add(chainNew);
+    this.registerPart('chain_new', chainNew, { visible: false });
+
+    // Chain Guard Cover above swingarm
+    const chainGuard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.58, 0.05, 0.07),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.55,
+        metalness: 0.3,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    chainGuard.position.set(-0.62, 0.56, -0.195);
+    chainGuard.rotation.z = -0.14;
+    this.sportOnlyGroup.add(chainGuard);
+    this.registerPart('chain_guard', chainGuard);
+  }
+
+  private createToothedSprocket(
+    radius: number,
+    teethCount: number,
+    color: number
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.32,
+      metalness: 0.86,
+      transparent: true,
+      opacity: 1,
+    });
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.46, radius * 0.92, 28),
+      mat
+    );
+    ring.material.side = THREE.DoubleSide;
+    g.add(ring);
+
+    const disc = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.9, radius * 0.9, 0.014, 24),
+      mat
+    );
+    disc.rotation.x = Math.PI / 2;
+    g.add(disc);
+
+    for (let i = 0; i < teethCount; i++) {
+      const a = (i / teethCount) * Math.PI * 2;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(0.016, 0.024, 0.014),
+        mat
+      );
+      tooth.position.set(Math.cos(a) * radius, Math.sin(a) * radius, 0);
+      tooth.rotation.z = a + Math.PI / 2;
+      g.add(tooth);
+    }
+    return g;
   }
 
   private buildCVTAssembly() {
@@ -922,10 +1278,9 @@ export class MotorcycleScene {
       opacity: 1,
     });
 
-    // Inner CVT crankcase backing (always fixed)
     const innerShape = new THREE.Shape();
     innerShape.absarc(-0.95, 0.42, 0.175, Math.PI * 0.5, Math.PI * 1.5, false);
-    innerShape.lineTo(-0.42, 0.30);
+    innerShape.lineTo(-0.42, 0.3);
     innerShape.absarc(-0.42, 0.46, 0.155, -Math.PI * 0.5, Math.PI * 0.5, false);
     innerShape.closePath();
 
@@ -938,9 +1293,9 @@ export class MotorcycleScene {
     });
     const cvtInner = new THREE.Mesh(innerGeo, cvtInnerMat);
     cvtInner.position.set(0, 0, -0.22);
-    this.bikeRoot.add(cvtInner);
+    this.scooterOnlyGroup.add(cvtInner);
 
-    // Front Variator Pulley (with radial cooling fins)
+    // Front Variator Pulley
     const frontPulley = new THREE.Group();
     frontPulley.position.set(-0.42, 0.46, -0.225);
     const pulleyDisc = new THREE.Mesh(
@@ -962,14 +1317,18 @@ export class MotorcycleScene {
     }
     const frontNut = new THREE.Mesh(
       new THREE.CylinderGeometry(0.025, 0.025, 0.045, 6),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.85 })
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.3,
+        metalness: 0.85,
+      })
     );
     frontNut.rotation.x = Math.PI / 2;
     frontPulley.add(frontNut);
     this.frontPulleyGroup = frontPulley;
-    this.bikeRoot.add(frontPulley);
+    this.scooterOnlyGroup.add(frontPulley);
 
-    // Rubber V-Belt linking front pulley and rear clutch shaft
+    // Rubber V-Belt
     const beltPath = new THREE.Shape();
     beltPath.absarc(-0.95, 0.42, 0.115, Math.PI * 0.5, Math.PI * 1.5, false);
     beltPath.lineTo(-0.42, 0.355);
@@ -989,12 +1348,15 @@ export class MotorcycleScene {
     });
     const beltMesh = new THREE.Mesh(
       beltGeo,
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.92, metalness: 0.05 })
+      new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        roughness: 0.92,
+        metalness: 0.05,
+      })
     );
     beltMesh.position.set(0, 0, -0.232);
-    this.bikeRoot.add(beltMesh);
+    this.scooterOnlyGroup.add(beltMesh);
 
-    // Helper to build 3-shoe centrifugal clutch (Kampas Ganda)
     const createClutchShoe = (padColor: number, hubColor: number): THREE.Group => {
       const g = new THREE.Group();
       const hubMat = new THREE.MeshStandardMaterial({
@@ -1024,7 +1386,6 @@ export class MotorcycleScene {
         const shoeGroup = new THREE.Group();
         shoeGroup.rotation.z = angle;
 
-        // Metal backing weight
         const weight = new THREE.Mesh(
           new THREE.BoxGeometry(0.085, 0.028, 0.034),
           hubMat
@@ -1032,7 +1393,6 @@ export class MotorcycleScene {
         weight.position.set(0, 0.082, 0);
         shoeGroup.add(weight);
 
-        // Friction pad lining
         const pad = new THREE.Mesh(
           new THREE.BoxGeometry(0.088, 0.016, 0.036),
           padMat
@@ -1045,19 +1405,16 @@ export class MotorcycleScene {
       return g;
     };
 
-    // OLD worn clutch shoe (Kampas Ganda Aus)
     const clutchOld = createClutchShoe(0x5c2b0e, 0x64748b);
     clutchOld.position.set(-0.95, 0.42, -0.236);
-    this.bikeRoot.add(clutchOld);
+    this.scooterOnlyGroup.add(clutchOld);
     this.registerPart('cvt_clutch_shoe_old', clutchOld);
 
-    // NEW replacement clutch shoe (Kampas Ganda Baru)
     const clutchNew = createClutchShoe(0x10b981, 0xe2e8f0);
     clutchNew.position.set(-0.95, 0.42, -0.236);
-    this.bikeRoot.add(clutchNew);
+    this.scooterOnlyGroup.add(clutchNew);
     this.registerPart('cvt_clutch_shoe_new', clutchNew, { visible: false });
 
-    // Clutch Bell (Mangkok Kopling)
     const clutchBell = new THREE.Group();
     clutchBell.position.set(-0.95, 0.42, -0.258);
     const bellMat = new THREE.MeshStandardMaterial({
@@ -1096,10 +1453,9 @@ export class MotorcycleScene {
     bellNut.position.z = -0.03;
     clutchBell.add(bellNut);
 
-    this.bikeRoot.add(clutchBell);
+    this.scooterOnlyGroup.add(clutchBell);
     this.registerPart('cvt_clutch_bell', clutchBell);
 
-    // CVT Outer Cover (Cover Blok CVT)
     const coverGroup = new THREE.Group();
     const coverGeo = new THREE.ExtrudeGeometry(innerShape, {
       depth: 0.045,
@@ -1120,7 +1476,6 @@ export class MotorcycleScene {
     coverMesh.castShadow = true;
     coverGroup.add(coverMesh);
 
-    // Cooling ribs emblem plate on CVT cover
     const ventPlate = new THREE.Mesh(
       new THREE.BoxGeometry(0.32, 0.09, 0.018),
       new THREE.MeshStandardMaterial({
@@ -1134,10 +1489,9 @@ export class MotorcycleScene {
     ventPlate.position.set(-0.68, 0.44, -0.338);
     coverGroup.add(ventPlate);
 
-    this.bikeRoot.add(coverGroup);
+    this.scooterOnlyGroup.add(coverGroup);
     this.registerPart('cvt_cover', coverGroup);
 
-    // 6 Perimeter Hex Bolts on CVT Cover
     const boltPositions: [number, number][] = [
       [-1.1, 0.42],
       [-0.95, 0.58],
@@ -1149,7 +1503,7 @@ export class MotorcycleScene {
     boltPositions.forEach(([bx, by], idx) => {
       const bolt = this.createHexBolt(0.065, 0.015);
       bolt.position.set(bx, by, -0.342);
-      this.bikeRoot.add(bolt);
+      this.scooterOnlyGroup.add(bolt);
       this.registerPart(`cvt_bolt_${idx}`, bolt, {
         spinAxis: 'z',
         spinSpeed: 10,
@@ -1157,8 +1511,93 @@ export class MotorcycleScene {
     });
   }
 
+  private buildAirFilterAssembly() {
+    // Airbox housing sitting neatly above CVT on left side (-Z)
+    const airboxBase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.17, 0.09),
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 })
+    );
+    airboxBase.position.set(-0.76, 0.71, -0.255);
+    this.scooterOnlyGroup.add(airboxBase);
+
+    // Helper for pleated paper air filter element
+    const createAirFilter = (paperColor: number, frameColor: number) => {
+      const g = new THREE.Group();
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(0.33, 0.135, 0.032),
+        new THREE.MeshStandardMaterial({
+          color: frameColor,
+          roughness: 0.65,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      g.add(frame);
+
+      // Pleated filter fins
+      const pleatMat = new THREE.MeshStandardMaterial({
+        color: paperColor,
+        roughness: 0.88,
+        transparent: true,
+        opacity: 1,
+      });
+      for (let i = -5; i <= 5; i++) {
+        const pleat = new THREE.Mesh(
+          new THREE.BoxGeometry(0.012, 0.11, 0.038),
+          pleatMat
+        );
+        pleat.position.x = i * 0.025;
+        g.add(pleat);
+      }
+      return g;
+    };
+
+    const filterOld = createAirFilter(0x452b17, 0x334155);
+    filterOld.position.set(-0.76, 0.71, -0.285);
+    this.scooterOnlyGroup.add(filterOld);
+    this.registerPart('air_filter_old', filterOld);
+
+    const filterNew = createAirFilter(0xfef08a, 0x10b981);
+    filterNew.position.set(-0.76, 0.71, -0.285);
+    this.scooterOnlyGroup.add(filterNew);
+    this.registerPart('air_filter_new', filterNew, { visible: false });
+
+    // Outer Airbox Cover
+    const airboxCover = new THREE.Mesh(
+      new THREE.BoxGeometry(0.39, 0.18, 0.036),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.62,
+        metalness: 0.25,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    airboxCover.position.set(-0.76, 0.71, -0.312);
+    airboxCover.castShadow = true;
+    this.scooterOnlyGroup.add(airboxCover);
+    this.registerPart('airbox_cover', airboxCover);
+
+    // 5 Airbox Cover Screws
+    const screwCoords: [number, number][] = [
+      [-0.93, 0.78],
+      [-0.76, 0.78],
+      [-0.59, 0.78],
+      [-0.92, 0.64],
+      [-0.6, 0.64],
+    ];
+    screwCoords.forEach(([sx, sy], idx) => {
+      const screw = this.createHexBolt(0.045, 0.012);
+      screw.position.set(sx, sy, -0.332);
+      this.scooterOnlyGroup.add(screw);
+      this.registerPart(`airbox_bolt_${idx}`, screw, {
+        spinAxis: 'z',
+        spinSpeed: 10,
+      });
+    });
+  }
+
   private buildFrontBrakeAssembly(caliperMat: THREE.MeshStandardMaterial) {
-    // Slotted Steel Brake Rotor on left side of front wheel
     const discGroup = new THREE.Group();
     discGroup.position.set(1.06, 0.42, -0.095);
 
@@ -1184,7 +1623,6 @@ export class MotorcycleScene {
     );
     discGroup.add(discCarrier);
 
-    // Decorative cooling slots around rotor
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
       const slot = new THREE.Mesh(
@@ -1199,7 +1637,6 @@ export class MotorcycleScene {
     this.bikeRoot.add(discGroup);
     this.registerPart('brake_disc', discGroup);
 
-    // Brake Caliper housing
     const caliperGroup = new THREE.Group();
     caliperGroup.position.set(0.91, 0.54, -0.115);
     caliperGroup.rotation.z = 0.65;
@@ -1211,7 +1648,6 @@ export class MotorcycleScene {
     caliperBody.castShadow = true;
     caliperGroup.add(caliperBody);
 
-    // Twin piston caps on outer caliper face
     for (const px of [-0.032, 0.032]) {
       const cap = new THREE.Mesh(
         new THREE.CylinderGeometry(0.022, 0.022, 0.015, 16),
@@ -1231,7 +1667,6 @@ export class MotorcycleScene {
     this.bikeRoot.add(caliperGroup);
     this.registerPart('brake_caliper', caliperGroup);
 
-    // 2 Caliper Mounting Bolts
     const boltOffsets: [number, number][] = [
       [0.86, 0.6],
       [0.82, 0.49],
@@ -1246,7 +1681,6 @@ export class MotorcycleScene {
       });
     });
 
-    // Helper for pair of brake pads
     const createBrakePadPair = (padColor: number, backingColor: number) => {
       const g = new THREE.Group();
       const backMat = new THREE.MeshStandardMaterial({
@@ -1298,7 +1732,6 @@ export class MotorcycleScene {
     bodyMat: THREE.MeshStandardMaterial,
     accentMat: THREE.MeshStandardMaterial
   ) {
-    // Hinged Seat Assembly (front hinge pivot at x = 0.06, y = 0.96)
     const seatPivot = new THREE.Group();
     seatPivot.position.set(0.06, 0.96, 0);
 
@@ -1328,7 +1761,7 @@ export class MotorcycleScene {
     this.bikeRoot.add(seatPivot);
     this.registerPart('seat_assembly', seatPivot);
 
-    // Removable Right-Side Engine Inspection Panel (+Z) — dedicated materials so opacity animates independently
+    // Dedicated cloned materials for independent panel fade
     const panelGroup = new THREE.Group();
     panelGroup.position.set(-0.22, 0.71, 0.215);
 
@@ -1354,7 +1787,7 @@ export class MotorcycleScene {
     this.bikeRoot.add(panelGroup);
     this.registerPart('engine_side_panel', panelGroup);
 
-    // Finned Aluminum Cylinder Head inside center frame
+    // Finned Cylinder Head
     const engineGroup = new THREE.Group();
     engineGroup.position.set(-0.22, 0.62, 0.0);
     const engineAlum = new THREE.MeshStandardMaterial({
@@ -1378,7 +1811,6 @@ export class MotorcycleScene {
     }
     this.bikeRoot.add(engineGroup);
 
-    // Helper for miniature realistic Spark Plug (oriented along +Z)
     const createSparkPlug = (ceramicColor: number, tipColor: number) => {
       const g = new THREE.Group();
       const hex = new THREE.Mesh(
@@ -1425,7 +1857,6 @@ export class MotorcycleScene {
       return g;
     };
 
-    // Old carbon-fouled spark plug
     const plugOld = createSparkPlug(0xd6d3d1, 0x292524);
     plugOld.position.set(-0.2, 0.66, 0.13);
     this.bikeRoot.add(plugOld);
@@ -1434,7 +1865,6 @@ export class MotorcycleScene {
       spinSpeed: 11,
     });
 
-    // New crisp iridium spark plug
     const plugNew = createSparkPlug(0xffffff, 0x10b981);
     plugNew.position.set(-0.2, 0.66, 0.13);
     this.bikeRoot.add(plugNew);
@@ -1444,7 +1874,6 @@ export class MotorcycleScene {
       spinSpeed: 11,
     });
 
-    // Rubber Spark Plug Cap + HT Wire
     const capGroup = new THREE.Group();
     capGroup.position.set(-0.2, 0.66, 0.19);
     const capRubberMat = new THREE.MeshStandardMaterial({
@@ -1473,7 +1902,6 @@ export class MotorcycleScene {
   }
 
   private buildBatteryAssembly() {
-    // Dark recessed battery tray inside center floorboard
     const tray = new THREE.Mesh(
       new THREE.BoxGeometry(0.28, 0.14, 0.24),
       new THREE.MeshStandardMaterial({ color: 0x0b0f19, roughness: 0.9 })
@@ -1481,7 +1909,6 @@ export class MotorcycleScene {
     tray.position.set(0.14, 0.34, 0);
     this.bikeRoot.add(tray);
 
-    // Helper for 12V Battery block
     const createBattery = (
       caseColor: number,
       labelColor: number,
@@ -1512,7 +1939,6 @@ export class MotorcycleScene {
       label.position.y = 0.076;
       g.add(label);
 
-      // Health eye indicator
       const eye = new THREE.Mesh(
         new THREE.CylinderGeometry(0.012, 0.012, 0.016, 12),
         new THREE.MeshStandardMaterial({
@@ -1526,7 +1952,6 @@ export class MotorcycleScene {
       eye.position.set(0, 0.077, 0);
       g.add(eye);
 
-      // + (Red) and - (Dark) terminals
       const posTerm = new THREE.Mesh(
         new THREE.BoxGeometry(0.032, 0.025, 0.032),
         new THREE.MeshStandardMaterial({
@@ -1566,41 +1991,40 @@ export class MotorcycleScene {
     this.bikeRoot.add(batteryNew);
     this.registerPart('battery_new', batteryNew, { visible: false });
 
-    // Negative (-) Black Cable
     const cableNeg = new THREE.Group();
     cableNeg.position.set(0.065, 0.455, -0.055);
-    const negLug = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.014, 0.044),
-      new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        roughness: 0.5,
-        metalness: 0.6,
-        transparent: true,
-        opacity: 1,
-      })
+    cableNeg.add(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(0.036, 0.014, 0.044),
+        new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          roughness: 0.5,
+          metalness: 0.6,
+          transparent: true,
+          opacity: 1,
+        })
+      )
     );
-    cableNeg.add(negLug);
     this.bikeRoot.add(cableNeg);
     this.registerPart('battery_cable_neg', cableNeg);
 
-    // Positive (+) Red Cable & Boot
     const cablePos = new THREE.Group();
     cablePos.position.set(0.215, 0.455, -0.055);
-    const posLug = new THREE.Mesh(
-      new THREE.BoxGeometry(0.038, 0.018, 0.048),
-      new THREE.MeshStandardMaterial({
-        color: 0xdc2626,
-        roughness: 0.45,
-        metalness: 0.3,
-        transparent: true,
-        opacity: 1,
-      })
+    cablePos.add(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(0.038, 0.018, 0.048),
+        new THREE.MeshStandardMaterial({
+          color: 0xdc2626,
+          roughness: 0.45,
+          metalness: 0.3,
+          transparent: true,
+          opacity: 1,
+        })
+      )
     );
-    cablePos.add(posLug);
     this.bikeRoot.add(cablePos);
     this.registerPart('battery_cable_pos', cablePos);
 
-    // Metal Hold-Down Bracket
     const bracket = new THREE.Mesh(
       new THREE.BoxGeometry(0.045, 0.014, 0.21),
       new THREE.MeshStandardMaterial({
@@ -1615,7 +2039,6 @@ export class MotorcycleScene {
     this.bikeRoot.add(bracket);
     this.registerPart('battery_bracket', bracket);
 
-    // Floorboard Battery Compartment Lid
     const lid = new THREE.Mesh(
       new THREE.BoxGeometry(0.32, 0.025, 0.25),
       new THREE.MeshStandardMaterial({
@@ -1630,7 +2053,6 @@ export class MotorcycleScene {
     this.bikeRoot.add(lid);
     this.registerPart('battery_cover', lid);
 
-    // 2 Deck Lid Screws
     for (const [idx, sx] of [
       [0, 0.27],
       [1, 0.01],
@@ -1646,6 +2068,172 @@ export class MotorcycleScene {
     }
   }
 
+  private buildOilSystemAssembly() {
+    // Lower engine oil sump crankcase housing (+Z right lower)
+    const sump = new THREE.Mesh(
+      new THREE.BoxGeometry(0.3, 0.16, 0.26),
+      new THREE.MeshStandardMaterial({
+        color: 0x475569,
+        roughness: 0.4,
+        metalness: 0.8,
+      })
+    );
+    sump.position.set(-0.26, 0.34, 0.06);
+    this.bikeRoot.add(sump);
+
+    // Oil Dipstick / Filler Cap (right upper crankcase)
+    const dipstick = new THREE.Group();
+    dipstick.position.set(-0.24, 0.46, 0.21);
+    dipstick.rotation.x = 0.65;
+
+    const capKnob = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.024, 0.036, 14),
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.3,
+        metalness: 0.5,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    dipstick.add(capKnob);
+
+    const stickRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.006, 0.006, 0.11, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.4,
+        metalness: 0.7,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    stickRod.position.y = -0.065;
+    dipstick.add(stickRod);
+
+    this.bikeRoot.add(dipstick);
+    this.registerPart('oil_dipstick', dipstick, {
+      spinAxis: 'y',
+      spinSpeed: 9,
+    });
+
+    // Bottom 12mm Oil Drain Bolt + Copper Crush Washer
+    const drainBolt = this.createHexBolt(0.045, 0.02);
+    drainBolt.rotation.x = Math.PI / 2;
+    drainBolt.position.set(-0.26, 0.248, 0.08);
+    const copperWasher = new THREE.Mesh(
+      new THREE.TorusGeometry(0.018, 0.004, 8, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0xd97706,
+        roughness: 0.3,
+        metalness: 0.85,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    copperWasher.position.z = 0.012;
+    drainBolt.add(copperWasher);
+    this.bikeRoot.add(drainBolt);
+    this.registerPart('oil_drain_bolt', drainBolt, {
+      spinAxis: 'y',
+      spinSpeed: 10,
+    });
+
+    // Oil Mesh Strainer OLD (sludgy dark brown) & NEW (bright steel)
+    const createStrainer = (color: number) => {
+      const g = new THREE.Group();
+      const meshCyl = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.028, 0.022, 0.065, 16),
+        new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.5,
+          metalness: 0.72,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      g.add(meshCyl);
+      return g;
+    };
+
+    const strainerOld = createStrainer(0x451a03);
+    strainerOld.position.set(-0.26, 0.29, 0.08);
+    this.bikeRoot.add(strainerOld);
+    this.registerPart('oil_strainer_old', strainerOld, { visible: false });
+
+    const strainerNew = createStrainer(0x10b981);
+    strainerNew.position.set(-0.26, 0.29, 0.08);
+    this.bikeRoot.add(strainerNew);
+    this.registerPart('oil_strainer_new', strainerNew, { visible: false });
+
+    // Workshop Oil Catch Pan (slides under crankcase during oil change)
+    const oilPan = new THREE.Group();
+    oilPan.position.set(-0.26, 0.045, 0.1);
+    const panWall = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.2, 0.08, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.6,
+        metalness: 0.3,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    oilPan.add(panWall);
+
+    const oilPool = new THREE.Mesh(
+      new THREE.CircleGeometry(0.21, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0x1c1208,
+        roughness: 0.12,
+        metalness: 0.55,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    oilPool.rotation.x = -Math.PI / 2;
+    oilPool.position.y = 0.042;
+    oilPan.add(oilPool);
+
+    this.bikeRoot.add(oilPan);
+    this.registerPart('oil_pan', oilPan, { visible: false });
+
+    // Animated Dark Old Oil Drain Stream (downward from drain hole)
+    const streamOld = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.022, 0.2, 12),
+      new THREE.MeshStandardMaterial({
+        color: 0x261408,
+        roughness: 0.15,
+        metalness: 0.4,
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+    streamOld.position.set(-0.26, 0.16, 0.08);
+    this.oilStreamOldMesh = streamOld;
+    this.bikeRoot.add(streamOld);
+    this.registerPart('oil_stream_old', streamOld, { visible: false });
+
+    // Animated Golden Fresh Oil Refill Stream (pouring into upper filler hole)
+    const streamNew = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.018, 0.28, 12),
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.55,
+        roughness: 0.1,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    streamNew.position.set(-0.24, 0.62, 0.27);
+    streamNew.rotation.x = 0.55;
+    this.oilStreamNewMesh = streamNew;
+    this.bikeRoot.add(streamNew);
+    this.registerPart('oil_stream_new', streamNew, { visible: false });
+  }
+
   public async loadCustomGLB(fileUrl: string): Promise<{ meshNames: string[] }> {
     const gltf = await this.gltfLoader.loadAsync(fileUrl);
     this.clearCustomGLB(false);
@@ -1653,7 +2241,6 @@ export class MotorcycleScene {
     const wrapper = new THREE.Group();
     const model = gltf.scene;
 
-    // Normalize size & sit neatly on studio floor y = 0
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
     const size = new THREE.Vector3();
@@ -1674,7 +2261,6 @@ export class MotorcycleScene {
     wrapper.add(model);
     wrapper.updateMatrixWorld(true);
 
-    // Compute world center of normalized model for radial explode disassembly
     const normBox = new THREE.Box3().setFromObject(wrapper);
     const normCenter = new THREE.Vector3();
     normBox.getCenter(normCenter);
@@ -1703,10 +2289,8 @@ export class MotorcycleScene {
         } else {
           dir.normalize();
         }
-        // Keep floor clearance when exploding
         if (dir.y < 0) dir.y *= 0.25;
 
-        // Convert world direction back into parent's local coordinate scale
         const parentScale = new THREE.Vector3();
         child.parent?.getWorldScale(parentScale);
         const invScale = 1 / Math.max(parentScale.x, 0.001);
@@ -1773,10 +2357,17 @@ export class MotorcycleScene {
   }
 
   public applyMotorcycleStyle(model: MotorcycleModel) {
+    this.currentChassis = model.chassis;
+    this.scooterOnlyGroup.visible = model.chassis === 'scooter';
+    this.sportOnlyGroup.visible = model.chassis === 'sport';
+
     this.bodyPaintMaterials.forEach((m) => m.color.setHex(model.bodyColor));
     this.accentPaintMaterials.forEach((m) => m.color.setHex(model.accentColor));
     this.wheelPaintMaterials.forEach((m) => m.color.setHex(model.wheelColor));
-    this.caliperPaintMaterials.forEach((m) => m.color.setHex(model.caliperColor));
+    this.caliperPaintMaterials.forEach((m) =>
+      m.color.setHex(model.caliperColor)
+    );
+    this.shockPaintMaterials.forEach((m) => m.color.setHex(model.shockColor));
 
     if (this.visorMesh) {
       this.visorMesh.scale.y = model.visorHeight / 0.24;
@@ -1798,6 +2389,13 @@ export class MotorcycleScene {
   }
 
   private resetAllPartsToHome() {
+    const hiddenByDefault = new Set([
+      'oil_pan',
+      'oil_stream_old',
+      'oil_stream_new',
+      'oil_strainer_old',
+      'oil_strainer_new',
+    ]);
     this.parts.forEach((state, id) => {
       state.targetPos.copy(state.homePos);
       state.targetRot.copy(state.homeRot);
@@ -1805,10 +2403,9 @@ export class MotorcycleScene {
       state.targetOpacity = 1;
       state.isDisplaced = false;
 
-      // By default, replacement new parts stay hidden until installed
-      const isNewPart = id.endsWith('_new');
-      state.visible = !isNewPart;
-      if (isNewPart) {
+      const isHidden = id.endsWith('_new') || hiddenByDefault.has(id);
+      state.visible = !isHidden;
+      if (isHidden) {
         state.targetOpacity = 0;
       }
     });
@@ -1860,6 +2457,10 @@ export class MotorcycleScene {
       } else if (id === 'battery_cover_bolts') {
         expanded.add('battery_bolt_0');
         expanded.add('battery_bolt_1');
+      } else if (id === 'airbox_bolts') {
+        for (let i = 0; i < 5; i++) expanded.add(`airbox_bolt_${i}`);
+      } else if (id === 'sprocket_bolts') {
+        for (let i = 0; i < 4; i++) expanded.add(`sprocket_bolt_${i}`);
       } else {
         expanded.add(id);
       }
@@ -1875,7 +2476,6 @@ export class MotorcycleScene {
       highlightedParts?: string[];
       faultParts?: string[];
       newParts?: string[];
-      snapCamera?: boolean;
     }
   ) {
     this.resetAllPartsToHome();
@@ -1885,7 +2485,6 @@ export class MotorcycleScene {
     this.newPartIds = this.expandPartIds(options?.newParts);
 
     if (scenarioId === 'cvt-gredek') {
-      // Step 2+: unscrew 6 CVT bolts
       if (stepIndex >= 2 && stepIndex <= 5) {
         const boltZ = stepIndex >= 3 ? -0.74 : -0.34;
         for (let i = 0; i < 6; i++) {
@@ -1894,22 +2493,20 @@ export class MotorcycleScene {
           });
         }
       }
-      // Step 3..5: slide CVT cover outward
       if (stepIndex >= 3 && stepIndex <= 5) {
         this.movePart('cvt_cover', [-0.08, -0.05, -0.64], { opacity: 0.34 });
       }
-      // Step 4..5: slide clutch bell outward
       if (stepIndex >= 4 && stepIndex <= 5) {
-        this.movePart('cvt_clutch_bell', [-0.14, 0.04, -0.44], { opacity: 0.72 });
+        this.movePart('cvt_clutch_bell', [-0.14, 0.04, -0.44], {
+          opacity: 0.72,
+        });
       }
-      // Step 4: pull out worn clutch shoe (old)
       if (stepIndex === 4) {
         this.movePart('cvt_clutch_shoe_old', [0.02, -0.02, -0.24], {
           visible: true,
           opacity: 1,
         });
       }
-      // Step 5: move old shoe aside/fade out & fly NEW clutch shoe into place!
       if (stepIndex === 5) {
         this.movePart('cvt_clutch_shoe_old', [0.32, -0.22, -0.58], {
           visible: true,
@@ -1930,7 +2527,6 @@ export class MotorcycleScene {
           displaced: false,
         });
       }
-      // Step 6: fully reassembled with NEW clutch shoe inside!
       if (stepIndex === 6) {
         this.movePart('cvt_clutch_shoe_old', [0, 0, 0], {
           visible: false,
@@ -1943,7 +2539,6 @@ export class MotorcycleScene {
         });
       }
     } else if (scenarioId === 'rem-depan') {
-      // Step 2..5: unscrew 2 caliper bolts
       if (stepIndex >= 2 && stepIndex <= 5) {
         const zOff = stepIndex >= 3 ? -0.46 : -0.24;
         this.movePart('brake_bolt_0', [0, 0, zOff], {
@@ -1953,25 +2548,21 @@ export class MotorcycleScene {
           opacity: stepIndex >= 3 ? 0.55 : 1,
         });
       }
-      // Step 3..5: slide caliper off front disc
       if (stepIndex >= 3 && stepIndex <= 5) {
         this.movePart('brake_caliper', [-0.14, 0.05, -0.32], { opacity: 0.85 });
       }
-      // Step 3: old pads move along with caliper
       if (stepIndex === 3) {
         this.movePart('brake_pad_old', [-0.14, 0.05, -0.32], {
           visible: true,
           opacity: 1,
         });
       }
-      // Step 4: pull worn pads clearly out of caliper
       if (stepIndex === 4) {
         this.movePart('brake_pad_old', [-0.18, -0.14, -0.44], {
           visible: true,
           opacity: 1,
         });
       }
-      // Step 5: discard old pads & insert NEW pads into caliper
       if (stepIndex === 5) {
         this.movePart('brake_pad_old', [-0.32, -0.3, -0.58], {
           visible: true,
@@ -1991,17 +2582,205 @@ export class MotorcycleScene {
           opacity: 1,
         });
       }
-      // Step 6: reassemble caliper & new pads back onto front disc!
       if (stepIndex === 6) {
-        this.movePart('brake_pad_old', [0, 0, 0], { visible: false, opacity: 0 });
+        this.movePart('brake_pad_old', [0, 0, 0], {
+          visible: false,
+          opacity: 0,
+        });
         this.movePart('brake_pad_new', [0, 0, 0], {
           visible: true,
           opacity: 1,
           displaced: false,
         });
       }
+    } else if (scenarioId === 'oli-mesin') {
+      // Step 2..5: slide oil pan under engine & unscrew dipstick
+      if (stepIndex >= 2 && stepIndex <= 5) {
+        const pan = this.parts.get('oil_pan');
+        if (pan && !pan.object.visible) {
+          pan.object.position.set(pan.homePos.x, pan.homePos.y, pan.homePos.z + 0.75);
+        }
+        this.movePart('oil_pan', [0, 0, 0], { visible: true, opacity: 1 });
+        this.movePart('oil_dipstick', [0, 0.16, 0.18], { opacity: 0.75 });
+      }
+      // Step 3..4: unscrew drain bolt & show dark oil draining!
+      if (stepIndex >= 3 && stepIndex <= 4) {
+        this.movePart('oil_drain_bolt', [0.08, -0.14, 0.2], { opacity: 0.85 });
+        this.movePart('oil_stream_old', [0, 0, 0], {
+          visible: true,
+          opacity: stepIndex === 3 ? 0.92 : 0.35,
+        });
+      }
+      // Step 4: pull out dirty oil strainer screen
+      if (stepIndex === 4) {
+        this.movePart('oil_strainer_old', [0, -0.15, 0.18], {
+          visible: true,
+          opacity: 1,
+        });
+      }
+      // Step 5: install clean strainer, tighten drain bolt, pour fresh golden oil!
+      if (stepIndex === 5) {
+        this.movePart('oil_strainer_old', [-0.22, -0.18, 0.38], {
+          visible: true,
+          opacity: 0.25,
+          scale: 0.8,
+        });
+        const newStrainer = this.parts.get('oil_strainer_new');
+        if (newStrainer && !newStrainer.object.visible) {
+          newStrainer.object.position.set(
+            newStrainer.homePos.x,
+            newStrainer.homePos.y - 0.18,
+            newStrainer.homePos.z + 0.2
+          );
+        }
+        this.movePart('oil_strainer_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+        });
+        this.movePart('oil_stream_new', [0, 0, 0], {
+          visible: true,
+          opacity: 0.9,
+        });
+      }
+      // Step 6: dipstick back in, pan slides away -> complete!
+      if (stepIndex === 6) {
+        this.movePart('oil_pan', [0, 0, 0.85], { visible: false, opacity: 0 });
+        this.movePart('oil_strainer_new', [0, 0, 0], {
+          visible: false,
+          opacity: 0,
+        });
+      }
+    } else if (scenarioId === 'filter-udara') {
+      if (stepIndex >= 2 && stepIndex <= 5) {
+        const screwZ = stepIndex >= 3 ? -0.58 : -0.25;
+        for (let i = 0; i < 5; i++) {
+          this.movePart(`airbox_bolt_${i}`, [0, 0, screwZ], {
+            opacity: stepIndex >= 3 ? 0.5 : 1,
+          });
+        }
+      }
+      if (stepIndex >= 3 && stepIndex <= 5) {
+        this.movePart('airbox_cover', [0.06, 0.1, -0.48], { opacity: 0.36 });
+      }
+      if (stepIndex === 4) {
+        this.movePart('air_filter_old', [0, 0.02, -0.24], {
+          visible: true,
+          opacity: 1,
+        });
+      }
+      if (stepIndex === 5) {
+        this.movePart('air_filter_old', [0.28, -0.18, -0.55], {
+          visible: true,
+          opacity: 0.25,
+          scale: 0.82,
+        });
+        const newFilter = this.parts.get('air_filter_new');
+        if (newFilter && !newFilter.object.visible) {
+          newFilter.object.position.set(
+            newFilter.homePos.x,
+            newFilter.homePos.y + 0.14,
+            newFilter.homePos.z - 0.45
+          );
+        }
+        this.movePart('air_filter_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+      }
+      if (stepIndex === 6) {
+        this.movePart('air_filter_old', [0, 0, 0], {
+          visible: false,
+          opacity: 0,
+        });
+        this.movePart('air_filter_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+      }
+    } else if (scenarioId === 'rantai-gir') {
+      if (stepIndex >= 2 && stepIndex <= 5) {
+        this.movePart('chain_guard', [0, 0.24, -0.32], { opacity: 0.4 });
+        const bz = stepIndex >= 4 ? -0.52 : -0.26;
+        for (let i = 0; i < 4; i++) {
+          this.movePart(`sprocket_bolt_${i}`, [0, 0, bz], {
+            opacity: stepIndex >= 4 ? 0.5 : 1,
+          });
+        }
+      }
+      if (stepIndex === 3) {
+        this.movePart('chain_old', [-0.04, -0.05, -0.32], {
+          visible: true,
+          opacity: 1,
+        });
+      }
+      if (stepIndex === 4) {
+        this.movePart('chain_old', [0.15, -0.22, -0.62], {
+          visible: true,
+          opacity: 0.3,
+          scale: 0.85,
+        });
+        this.movePart('sprocket_rear_old', [-0.05, 0, -0.3], {
+          visible: true,
+          opacity: 1,
+        });
+      }
+      if (stepIndex === 5) {
+        this.movePart('chain_old', [0.15, -0.22, -0.62], {
+          visible: false,
+          opacity: 0,
+        });
+        this.movePart('sprocket_rear_old', [-0.24, -0.18, -0.58], {
+          visible: true,
+          opacity: 0.28,
+          scale: 0.84,
+        });
+        const newSp = this.parts.get('sprocket_rear_new');
+        if (newSp && !newSp.object.visible) {
+          newSp.object.position.set(
+            newSp.homePos.x,
+            newSp.homePos.y + 0.14,
+            newSp.homePos.z - 0.46
+          );
+        }
+        const newCh = this.parts.get('chain_new');
+        if (newCh && !newCh.object.visible) {
+          newCh.object.position.set(
+            newCh.homePos.x,
+            newCh.homePos.y + 0.1,
+            newCh.homePos.z - 0.55
+          );
+        }
+        this.movePart('sprocket_rear_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+        this.movePart('chain_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+      }
+      if (stepIndex === 6) {
+        this.movePart('chain_old', [0, 0, 0], { visible: false, opacity: 0 });
+        this.movePart('sprocket_rear_old', [0, 0, 0], {
+          visible: false,
+          opacity: 0,
+        });
+        this.movePart('sprocket_rear_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+        this.movePart('chain_new', [0, 0, 0], {
+          visible: true,
+          opacity: 1,
+          displaced: false,
+        });
+      }
     } else if (scenarioId === 'busi-pengapian') {
-      // Step 2..5: swing seat open & slide side engine panel off
       if (stepIndex >= 2 && stepIndex <= 5) {
         this.movePart('seat_assembly', [0, 0, 0], {
           rotOffset: [0, 0, -0.92],
@@ -2011,18 +2790,15 @@ export class MotorcycleScene {
           opacity: 0.34,
         });
       }
-      // Step 3..5: pull rubber spark plug cap off
       if (stepIndex >= 3 && stepIndex <= 5) {
         this.movePart('spark_plug_cap', [0.04, 0.14, 0.24], { opacity: 0.85 });
       }
-      // Step 4: unscrew old carbon-fouled spark plug outward
       if (stepIndex === 4) {
         this.movePart('spark_plug_old', [0, 0, 0.26], {
           visible: true,
           opacity: 1,
         });
       }
-      // Step 5: move old plug aside & thread NEW iridium spark plug in!
       if (stepIndex === 5) {
         this.movePart('spark_plug_old', [0.22, -0.14, 0.44], {
           visible: true,
@@ -2043,9 +2819,11 @@ export class MotorcycleScene {
           displaced: false,
         });
       }
-      // Step 6: cap, side panel, and seat close back cleanly!
       if (stepIndex === 6) {
-        this.movePart('spark_plug_old', [0, 0, 0], { visible: false, opacity: 0 });
+        this.movePart('spark_plug_old', [0, 0, 0], {
+          visible: false,
+          opacity: 0,
+        });
         this.movePart('spark_plug_new', [0, 0, 0], {
           visible: true,
           opacity: 1,
@@ -2053,7 +2831,6 @@ export class MotorcycleScene {
         });
       }
     } else if (scenarioId === 'aki-tekor') {
-      // Step 2..5: unscrew lid bolts & lift battery bay lid
       if (stepIndex >= 2 && stepIndex <= 5) {
         this.movePart('battery_bolt_0', [0, 0.22, 0], { opacity: 0.65 });
         this.movePart('battery_bolt_1', [0, 0.22, 0], { opacity: 0.65 });
@@ -2062,7 +2839,6 @@ export class MotorcycleScene {
           opacity: 0.38,
         });
       }
-      // Step 3..5: detach negative (-) then positive (+) cables & hold-down bracket
       if (stepIndex >= 3 && stepIndex <= 5) {
         this.movePart('battery_cable_neg', [-0.05, 0.14, -0.12], {
           rotOffset: [0, 0, 0.4],
@@ -2072,14 +2848,12 @@ export class MotorcycleScene {
         });
         this.movePart('battery_bracket', [0, 0.24, 0.24], { opacity: 0.65 });
       }
-      // Step 4: lift dead battery straight UP out of compartment
       if (stepIndex === 4) {
         this.movePart('battery_old', [0, 0.34, 0], {
           visible: true,
           opacity: 1,
         });
       }
-      // Step 5: move dead battery aside & drop NEW 12V battery cleanly into bay
       if (stepIndex === 5) {
         this.movePart('battery_old', [-0.24, 0.42, -0.38], {
           visible: true,
@@ -2100,7 +2874,6 @@ export class MotorcycleScene {
           displaced: false,
         });
       }
-      // Step 6: reconnect terminals, bracket, cover, and bolts -> complete!
       if (stepIndex === 6) {
         this.movePart('battery_old', [0, 0, 0], { visible: false, opacity: 0 });
         this.movePart('battery_new', [0, 0, 0], {
@@ -2138,13 +2911,13 @@ export class MotorcycleScene {
       let intensity = 0;
 
       if (this.faultIds.has(id)) {
-        emissiveHex = 0xef4444; // Pulsing fault red
+        emissiveHex = 0xef4444;
         intensity = 0.45 + pulse * 0.65;
       } else if (this.newPartIds.has(id)) {
-        emissiveHex = 0x10b981; // Fresh emerald green glow
+        emissiveHex = 0x10b981;
         intensity = 0.35 + pulse * 0.45;
       } else if (this.highlightedIds.has(id)) {
-        emissiveHex = 0x38bdf8; // Focus cyan outline glow
+        emissiveHex = 0x38bdf8;
         intensity = 0.2 + pulse * 0.3;
       } else if (this.hoveredPartId === id) {
         emissiveHex = 0x60a5fa;
@@ -2152,8 +2925,10 @@ export class MotorcycleScene {
       }
 
       state.object.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
-          // Do not overwrite headlight/taillight emissives
+        if (
+          child instanceof THREE.Mesh &&
+          child.material instanceof THREE.MeshStandardMaterial
+        ) {
           if (child.material.emissiveIntensity > 1.5) return;
           child.material.emissive.setHex(emissiveHex);
           child.material.emissiveIntensity = intensity;
@@ -2168,25 +2943,32 @@ export class MotorcycleScene {
     this.elapsed += dt;
     const pulse = (Math.sin(this.elapsed * 4.5) + 1) * 0.5;
 
-    // Subtle pulley rotation so internal CVT looks alive
-    if (this.frontPulleyGroup) {
+    if (this.frontPulleyGroup && this.currentChassis === 'scooter') {
       this.frontPulleyGroup.rotation.z -= dt * 0.85;
     }
 
-    // Subtle platform ring breathing
+    // Subtle flow shimmer on active oil streams
+    if (this.oilStreamOldMesh && this.oilStreamOldMesh.visible) {
+      this.oilStreamOldMesh.scale.x = 0.92 + pulse * 0.16;
+      this.oilStreamOldMesh.scale.z = 0.92 + pulse * 0.16;
+    }
+    if (this.oilStreamNewMesh && this.oilStreamNewMesh.visible) {
+      this.oilStreamNewMesh.scale.x = 0.9 + (1 - pulse) * 0.18;
+      this.oilStreamNewMesh.scale.z = 0.9 + (1 - pulse) * 0.18;
+    }
+
     if (this.floorRingMesh) {
       const mat = this.floorRingMesh.material as THREE.MeshBasicMaterial;
       mat.opacity = 0.28 + pulse * 0.22;
     }
 
-    // Smoothly interpolate X-Ray exterior shell transparency
     const targetShellOpacity = this.xrayEnabled ? 0.18 : 1.0;
     this.xrayMaterials.forEach((m) => {
       m.opacity = THREE.MathUtils.lerp(m.opacity, targetShellOpacity, dt * 6);
       m.depthWrite = m.opacity > 0.75;
     });
 
-    // Smoothly interpolate custom imported .GLB exploded view
+    // External imported .GLB exploded view interpolation
     if (this.customModelRoot && this.customMeshes.length > 0) {
       const customLerp = Math.min(1, dt * 7);
       for (const entry of this.customMeshes) {
@@ -2214,7 +2996,6 @@ export class MotorcycleScene {
       }
     }
 
-    // Interpolate all animated parts
     const lerpFactor = Math.min(1, dt * 6.5);
     this.parts.forEach((state) => {
       state.object.visible = state.visible;
@@ -2223,7 +3004,6 @@ export class MotorcycleScene {
       const dist = state.object.position.distanceTo(state.targetPos);
       state.object.position.lerp(state.targetPos, lerpFactor);
 
-      // Spin bolts/spark plugs while traveling!
       if (state.spinAxis && dist > 0.015) {
         const spinDelta = (state.spinSpeed ?? 9) * dt;
         state.object.rotation[state.spinAxis] += spinDelta;
@@ -2252,7 +3032,6 @@ export class MotorcycleScene {
       );
       state.object.scale.setScalar(nextScale);
 
-      // Don't override X-ray shell opacity when X-ray is active on body panels
       if (!this.xrayEnabled || state.targetOpacity < 0.99) {
         this.setObjectOpacity(state.object, state.targetOpacity);
       }
@@ -2260,7 +3039,6 @@ export class MotorcycleScene {
 
     this.applyEmissiveHighlights(pulse);
 
-    // Smooth camera focus transition
     if (this.isCameraTransitioning) {
       this.camera.position.lerp(this.desiredCamPos, Math.min(1, dt * 4.5));
       this.controls.target.lerp(this.desiredCamTarget, Math.min(1, dt * 5.0));
@@ -2275,6 +3053,15 @@ export class MotorcycleScene {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   };
+
+  private isObjectTreeVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
 
   private getHoveredTarget(
     e: PointerEvent
@@ -2291,7 +3078,7 @@ export class MotorcycleScene {
         true
       );
       for (const hit of hits) {
-        if (!hit.object.visible) continue;
+        if (!this.isObjectTreeVisible(hit.object)) continue;
         const customName = hit.object.userData.customMeshName as
           | string
           | undefined;
@@ -2303,7 +3090,7 @@ export class MotorcycleScene {
     const hits = this.raycaster.intersectObjects(this.bikeRoot.children, true);
 
     for (const hit of hits) {
-      if (!hit.object.visible) continue;
+      if (!this.isObjectTreeVisible(hit.object)) continue;
       const partId = hit.object.userData.partId as string | undefined;
       if (partId) {
         if (partId.startsWith('cvt_bolt_'))
@@ -2312,6 +3099,10 @@ export class MotorcycleScene {
           return { kind: 'procedural', id: 'brake_caliper' };
         if (partId.startsWith('battery_bolt_'))
           return { kind: 'procedural', id: 'battery_cover' };
+        if (partId.startsWith('airbox_bolt_'))
+          return { kind: 'procedural', id: 'airbox_cover' };
+        if (partId.startsWith('sprocket_bolt_'))
+          return { kind: 'procedural', id: 'sprocket_rear_old' };
         return { kind: 'procedural', id: partId };
       }
     }
@@ -2360,9 +3151,18 @@ export class MotorcycleScene {
       cancelAnimationFrame(this.rafId);
     }
     window.removeEventListener('resize', this.handleResizeBound);
-    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMoveBound);
-    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDownBound);
-    this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUpBound);
+    this.renderer.domElement.removeEventListener(
+      'pointermove',
+      this.handlePointerMoveBound
+    );
+    this.renderer.domElement.removeEventListener(
+      'pointerdown',
+      this.handlePointerDownBound
+    );
+    this.renderer.domElement.removeEventListener(
+      'pointerup',
+      this.handlePointerUpBound
+    );
     this.clearCustomGLB(false);
     this.dracoLoader.dispose();
     this.controls.dispose();
