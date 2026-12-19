@@ -1,0 +1,10 @@
+services:
+  mototwin-3d:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nurdiansyah456/web-simulasi-perbaikan-motor-3d:latest
+    container_name: mototwin-3d
+    ports:
+      - "8080:80"
+    restart: unless-stopped

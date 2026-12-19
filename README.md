@@ -34,6 +34,17 @@ Untuk mengecek kompilasi TypeScript & *production build*:
 npm run build
 ```
 
+## Menjalankan dengan Docker
+Langsung jalankan dari Docker Hub tanpa perlu install Node.js:
+```bash
+docker run -d -p 8080:80 --name mototwin-3d nurdiansyah456/web-simulasi-perbaikan-motor-3d:latest
+```
+Atau menggunakan Docker Compose dari source repo:
+```bash
+docker compose up -d --build
+```
+Lalu buka http://localhost:8080 di browser.
+
 ## Dokumentasi & Kontribusi
 - Lihat [ARCHITECTURE.md](./ARCHITECTURE.md) untuk diagram arsitektur sistem, tech stack produksi, dan strategi aset 3D Blender `.glb`.
 - Ingin menyumbang model 3D `.glb` motor Indonesia, skenario perbaikan baru, atau integrasi AI? Baca [CONTRIBUTING.md](./CONTRIBUTING.md)!
